@@ -1,65 +1,65 @@
 <h1><img src="docs/assets/launcher.png" width="36" height="36" alt=""> MC Launcher</h1>
 
-Лаунчер Minecraft: Java Edition и Bedrock Edition для Windows 10 и 11. Управление версиями игры, модами и серверами, совместная игра с друзьями и голосовая связь.
+A Minecraft: Java Edition and Bedrock Edition launcher for Windows 10 and 11. Manage game versions, mods, and servers, join friends, and use voice chat from one application.
 
-[Скачать для Windows](https://github.com/t0roky0/MCLauncher/releases/latest/download/MCLauncher-Setup.exe) · [Сайт](https://t0roky0.github.io/MCLauncher/) · [Все релизы](https://github.com/t0roky0/MCLauncher/releases) · [Сообщить об ошибке](https://github.com/t0roky0/MCLauncher/issues)
+[Download for Windows](https://github.com/t0roky0/MCLauncher/releases/latest/download/MCLauncher-Setup.exe) · [Website](https://t0roky0.github.io/MCLauncher/) · [Releases](https://github.com/t0roky0/MCLauncher/releases) · [Report an issue](https://github.com/t0roky0/MCLauncher/issues)
 
-## Возможности
+## Features
 
-- **Java и Bedrock.** Запуск обоих изданий из одного окна, список серверов с пингом и иконками.
-- **Версии и моды.** Vanilla, Fabric, Forge, NeoForge и Quilt. Автоматическая загрузка подходящей Java.
-- **Совместная игра.** Лобби до пяти человек, приглашения друзей и подключение к общему миру или серверу.
-- **Голосовая связь.** Шумоподавление и позиционный звук в игре.
-- **Оверлей по F7.** Чат, скриншоты, запись видео и сохранение последних минут игры.
-- **Диагностика.** Анализ журналов вылетов: конфликты модов, недостающие зависимости, ошибки версий и нехватка памяти.
-- **Оформление.** Скины, косметика, трёхмерное лобби и цветовые темы.
-- **Обновления.** Загрузка новых версий в фоне с проверкой подписи установщика.
+- **Java and Bedrock.** Launch both editions and manage saved servers with latency indicators and icons.
+- **Versions and mods.** Support for Vanilla, Fabric, Forge, NeoForge, and Quilt, with automatic downloads of the required Java runtime.
+- **Multiplayer parties.** Lobbies for up to five players, friend invitations, and shared worlds or servers.
+- **Voice chat.** Noise suppression and positional audio in game.
+- **In-game overlay.** Press F7 to access chat, take screenshots, record video, or save recent gameplay.
+- **Crash diagnostics.** Analyze logs for mod conflicts, missing dependencies, version mismatches, and memory issues.
+- **Customization.** Skins, cosmetics, a 3D lobby, and color themes.
+- **Updates.** Background downloads with installer signature verification.
 
-## Установка
+## Installation
 
-1. Скачайте установщик для Windows x64 по ссылке выше.
-2. Установите MC Launcher и войдите в учётную запись Microsoft / Xbox.
-3. Выберите издание и версию игры. Для Bedrock нужна установленная игра из Microsoft Store.
+1. Download the Windows x64 installer using the link above.
+2. Install MC Launcher and sign in with your Microsoft / Xbox account.
+3. Select a game edition and version. Bedrock requires an existing installation from the Microsoft Store.
 
-Лаунчер распространяется бесплатно. Покупка Minecraft в него не входит; доступ к лицензированным сервисам зависит от вашей учётной записи.
+MC Launcher is free to use. It does not include a Minecraft license; access to licensed services depends on your account's ownership of the game.
 
-## Исходный код
+## Source code
 
-Интерфейс написан на JavaScript и работает в Electron. Нативные компоненты для Windows написаны на C++, интеграция с Java Edition — на Java.
+The interface is written in JavaScript and runs in Electron. Native Windows components are written in C++, with a Java agent providing integration with Java Edition.
 
-| Каталог | Содержимое |
+| Directory | Purpose |
 | --- | --- |
-| `src/main` | Учётные записи, установка и запуск игры, лобби, обновления |
-| `src/renderer` | Интерфейс и трёхмерное лобби |
-| `src/preload` | Взаимодействие интерфейса с основным процессом |
-| `native` | Работа с окнами, процессами и горячими клавишами |
-| `recorder-native` | Захват экрана, звука и запись видео |
-| `bedrock-native` | Интеграция с Bedrock Edition |
-| `agent` | Java-агент для интеграции с Java Edition |
-| `scripts` | Сборка и тесты |
+| `src/main` | Accounts, game installation and launch, lobbies, and updates |
+| `src/renderer` | User interface and 3D lobby |
+| `src/preload` | Communication between the interface and the main process |
+| `native` | Windows, processes, and keyboard shortcuts |
+| `recorder-native` | Screen capture, audio capture, and video recording |
+| `bedrock-native` | Bedrock Edition integration |
+| `agent` | Java agent for Java Edition integration |
+| `scripts` | Build scripts and tests |
 
 <details>
-<summary>Разработка и сборка</summary>
+<summary>Development and building</summary>
 
-Для разработки нужны Node.js 22+, Visual Studio 2022 с компонентами C++ для настольных приложений, CMake 3.20+ и JDK 17+.
+Requirements: Node.js 22+, Visual Studio 2022 with the Desktop development with C++ workload, CMake 3.20+, and JDK 17+.
 
-Основные команды проекта:
+Project commands:
 
 ```sh
 npm install
-npm run build        # нативные компоненты и интерфейс
-npm run build:agent  # Java-агент
-npm start            # запуск в режиме разработки
-npm test             # тесты
-npm run dist         # установщик Windows
+npm run build        # native components and interface
+npm run build:agent  # Java agent
+npm start            # development launch
+npm test             # tests
+npm run dist         # Windows installer
 ```
 
-Публичный репозиторий не содержит всех ресурсов готового приложения: моделей и текстур косметики, игровых ресурсов, серверной части и собранных бинарных файлов. Для полной сборки также нужны ресурсы оформления и настройки внешних сервисов. Содержимое исходного кода и последнего установщика может отличаться. Для обычной установки используйте раздел [Releases](https://github.com/t0roky0/MCLauncher/releases).
+The public repository does not include every resource used in the distributed application: cosmetic models and textures, game assets, server components, and compiled binaries are excluded. A complete build also requires branding assets and configuration for external services. The published source and the latest installer may differ. To install the application, use [Releases](https://github.com/t0roky0/MCLauncher/releases).
 
 </details>
 
-## Права
+## Legal
 
-Неофициальный проект. Не связан с Mojang Studios или Microsoft и не одобрен ими. Minecraft — товарный знак Mojang Synergies AB.
+An unofficial project. Not affiliated with or endorsed by Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Synergies AB.
 
-© 2026 MC Launcher. Все права защищены. Исходный код опубликован для ознакомления; лицензия на копирование, изменение или распространение не предоставляется.
+© 2026 MC Launcher. All rights reserved. The source code is published for reference; no license to copy, modify, or redistribute it is granted.
