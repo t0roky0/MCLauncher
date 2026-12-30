@@ -1,81 +1,65 @@
-<div align="center">
+<h1><img src="docs/assets/launcher.png" width="36" height="36" alt=""> MC Launcher</h1>
 
-# 🟩 MC Launcher
+Лаунчер Minecraft: Java Edition и Bedrock Edition для Windows 10 и 11. Управление версиями игры, модами и серверами, совместная игра с друзьями и голосовая связь.
 
-**One launcher for Minecraft: Java Edition and Bedrock Edition — with a lobby, parties, voice chat and an in‑game overlay.**
+[Скачать для Windows](https://github.com/t0roky0/MCLauncher/releases/latest/download/MCLauncher-Setup.exe) · [Сайт](https://t0roky0.github.io/MCLauncher/) · [Все релизы](https://github.com/t0roky0/MCLauncher/releases) · [Сообщить об ошибке](https://github.com/t0roky0/MCLauncher/issues)
 
-`Windows 10/11` · `Electron` · `C++` · `Java agent` · `three.js`
+## Возможности
 
-🌐 **Website:** [t0roky0.github.io/MCLauncher](https://t0roky0.github.io/MCLauncher/) (the [`gh-pages`](https://github.com/t0roky0/MCLauncher/tree/gh-pages) branch)
+- **Java и Bedrock.** Запуск обоих изданий из одного окна, список серверов с пингом и иконками.
+- **Версии и моды.** Vanilla, Fabric, Forge, NeoForge и Quilt. Автоматическая загрузка подходящей Java.
+- **Совместная игра.** Лобби до пяти человек, приглашения друзей и подключение к общему миру или серверу.
+- **Голосовая связь.** Шумоподавление и позиционный звук в игре.
+- **Оверлей по F7.** Чат, скриншоты, запись видео и сохранение последних минут игры.
+- **Диагностика.** Анализ журналов вылетов: конфликты модов, недостающие зависимости, ошибки версий и нехватка памяти.
+- **Оформление.** Скины, косметика, трёхмерное лобби и цветовые темы.
+- **Обновления.** Загрузка новых версий в фоне с проверкой подписи установщика.
 
-</div>
+## Установка
 
----
+1. Скачайте установщик для Windows x64 по ссылке выше.
+2. Установите MC Launcher и войдите в учётную запись Microsoft / Xbox.
+3. Выберите издание и версию игры. Для Bedrock нужна установленная игра из Microsoft Store.
 
-## ✨ What it does
+Лаунчер распространяется бесплатно. Покупка Minecraft в него не входит; доступ к лицензированным сервисам зависит от вашей учётной записи.
 
-| | |
-|---|---|
-| 🎮 **Java & Bedrock** | Java installations (Vanilla, Fabric, Quilt, Forge, NeoForge) with their own Java runtimes from Mojang's manifests; Bedrock (GDK) started from the same window, with its servers and skins. |
-| 🔐 **Microsoft / Xbox sign‑in** | Official OAuth flow, tokens kept encrypted with Windows DPAPI. Xbox friends and presence. |
-| 🏠 **Lobby** | Your skin in 3D on an animated stage: emotes, particles, accent colours, friends standing next to you. |
-| 👥 **Parties** | Invite friends by code or link, launch together into the same world or server. Party traffic goes through public MQTT relays and is end‑to‑end encrypted (AES‑GCM, key derived from the party code). |
-| 🎙️ **Voice chat** | WebRTC with an Opus fallback through the relay, RNNoise noise suppression, proximity voice in game (3D positional in Java). |
-| 🖥️ **In‑game overlay (F7)** | Voice panel, lobby chat, screenshots, video recording and instant replay (DXGI capture + hardware H.264 via Media Foundation), game settings. |
-| 🔧 **Game settings** | Fullbright, smooth zoom (mouse slows down while zoomed), VSync, auto‑sprint, low fire — for both editions. |
-| 🐞 **Fixer** | Reads the last crash: points at the mod that broke the game (Fabric's suspects, failed mixins, missing dependencies, wrong version or loader, duplicates), out of memory, broken files; for Bedrock — a stuck game, crash logs, Gaming Services. One click to fix where possible. |
-| ✨ **Cosmetics** | Hats, wings, pets — drawn by a Java agent in Java Edition and by the launcher's module in Bedrock. *(The models themselves are not part of this repository.)* |
-| 🔄 **Updates** | Background updates, every package checked against an Ed25519 signature before it is installed. |
+## Исходный код
 
-## 🧱 How it's built
+Интерфейс написан на JavaScript и работает в Electron. Нативные компоненты для Windows написаны на C++, интеграция с Java Edition — на Java.
 
-```
-src/main         Electron main process — accounts, installs, game launch, parties, voice signalling, overlay, updates
-src/renderer     the UI (plain ES modules, bundled with esbuild), 3D with three.js / skinview3d
-src/preload      the bridge between the two (an allow‑list of channels)
-native           Node‑API addon in C++ (window and process helpers, focus, hotkeys)
-recorder-native  the screen recorder (DXGI duplication, D3D11 video processor, Media Foundation H.264, WASAPI)
-bedrock-native   the Bedrock module (C++, MinHook): comfort settings, telemetry for proximity voice, cosmetics
-agent            Java agent (no bytecode library): skins, cosmetics layer, comfort settings, party bridge
-scripts          build scripts and tests (node --test)
-```
+| Каталог | Содержимое |
+| --- | --- |
+| `src/main` | Учётные записи, установка и запуск игры, лобби, обновления |
+| `src/renderer` | Интерфейс и трёхмерное лобби |
+| `src/preload` | Взаимодействие интерфейса с основным процессом |
+| `native` | Работа с окнами, процессами и горячими клавишами |
+| `recorder-native` | Захват экрана, звука и запись видео |
+| `bedrock-native` | Интеграция с Bedrock Edition |
+| `agent` | Java-агент для интеграции с Java Edition |
+| `scripts` | Сборка и тесты |
 
-## 🛠️ Building
+<details>
+<summary>Разработка и сборка</summary>
 
-Requirements: **Node.js 22+**, **Visual Studio 2022** (C++ desktop workload), **CMake 3.20+**, **JDK 17+**.
+Для разработки нужны Node.js 22+, Visual Studio 2022 с компонентами C++ для настольных приложений, CMake 3.20+ и JDK 17+.
 
-```bash
+Основные команды проекта:
+
+```sh
 npm install
-npm run build        # native addon, Bedrock module, recorder, UI
-npm start            # run from source
-npm run dist         # Windows installer (electron-builder)
-npm test
+npm run build        # нативные компоненты и интерфейс
+npm run build:agent  # Java-агент
+npm start            # запуск в режиме разработки
+npm test             # тесты
+npm run dist         # установщик Windows
 ```
 
-### 🔑 Your own keys and servers
+Публичный репозиторий не содержит всех ресурсов готового приложения: моделей и текстур косметики, игровых ресурсов, серверной части и собранных бинарных файлов. Для полной сборки также нужны ресурсы оформления и настройки внешних сервисов. Содержимое исходного кода и последнего установщика может отличаться. Для обычной установки используйте раздел [Releases](https://github.com/t0roky0/MCLauncher/releases).
 
-This repository contains **no keys, addresses or credentials**. To run your own build, provide them through environment variables:
+</details>
 
-| Variable | What it is |
-|---|---|
-| `MCL_MS_CLIENT_ID` | Client ID of your Azure app, approved for Minecraft services |
-| `MCL_RELAY_HOST` | Your relay host (Mosquitto + coturn) |
-| `MCL_RELAY_CERT` | The relay's TLS certificate (PEM) |
-| `MCL_TURN_SECRET` | coturn `static-auth-secret` |
-| `MCL_DISCORD_ID` | Discord application ID for Rich Presence (optional) |
+## Права
 
-### 📦 Not included
+Неофициальный проект. Не связан с Mojang Studios или Microsoft и не одобрен ими. Minecraft — товарный знак Mojang Synergies AB.
 
-- 🎨 cosmetic models and textures, stickers;
-- 🧩 anything owned by Mojang / Microsoft: logos, fonts, default skins, game textures;
-- 🌐 server code and configuration;
-- ⚙️ built binaries (the Bedrock module, the recorder, the agent jar, installers).
-
-The launcher builds and runs without them; the places that use them stay empty.
-
-## ⚖️ Legal
-
-**Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.**
-Minecraft is a trademark of Mojang Synergies AB. This launcher does not include or distribute any game files — the game is downloaded from Mojang's official servers or installed from the Microsoft Store, and you need your own copy of Minecraft.
-
-© 2026 MC Launcher. **All rights reserved.** The source code is published for reference; no licence to copy, modify or redistribute it is granted.
+© 2026 MC Launcher. Все права защищены. Исходный код опубликован для ознакомления; лицензия на копирование, изменение или распространение не предоставляется.
