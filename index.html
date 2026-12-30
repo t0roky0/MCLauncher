@@ -23,18 +23,21 @@
   <link rel="icon" type="image/png" href="assets/img/icon-64.png">
   <link rel="apple-touch-icon" href="assets/img/icon-180.png">
   <link rel="preload" href="assets/fonts/minecraft.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="style.css?v=20261230">
+  <link rel="stylesheet" href="style.css?v=6">
   <!-- the language before the first paint, so the page doesn't flash Russian -->
-  <script src="i18n.js?v=20261230"></script>
+  <script src="i18n.js?v=6"></script>
+  <script src="theme.js?v=6"></script>
   <!-- the colour: one of the launcher's, at random on every visit -->
-  <script src="theme.js?v=20261230"></script>
 </head>
 <body>
 <header class="top">
   <div class="wrap top-row">
     <a class="brand" href="#top" data-t-aria="toTop" aria-label="MC Launcher — наверх"><img src="assets/img/icon-64.png" width="32" height="32" alt=""><span>MC LAUNCHER</span></a>
-    <button class="lang" type="button" data-t-aria="langSwitch" aria-label="Switch to English"><span data-t="langOther">EN</span></button>
+    <nav><a href="#features" data-t="navFeatures">Возможности</a><a href="#install" data-t="navInstall">Установка</a><a href="#faq" data-t="navFaq">Вопросы</a></nav>
+    <div class="tools">
     <a class="btn small" href="https://github.com/t0roky0/MCLauncher/releases/latest/download/MCLauncher-Setup.exe"><i data-i="download"></i><span data-t="download">Скачать</span></a>
+    <button class="lang" type="button" data-t-aria="langSwitch" aria-label="Switch to English"><span data-t="langOther">EN</span></button>
+    </div>
   </div>
 </header>
 
@@ -43,31 +46,46 @@
     <canvas class="sky" aria-hidden="true"></canvas>
     <div class="garland" aria-hidden="true"></div>
     <div class="wrap hero-in">
-      <img class="logo" src="assets/img/icon-256.png" width="256" height="256" alt="">
-      <h1>MC LAUNCHER</h1>
-      <p class="lead" data-t="lead">Лаунчер Minecraft для Windows. Java и Bedrock, моды и обновления в одном окне.</p>
-      <a class="btn big" href="https://github.com/t0roky0/MCLauncher/releases/latest/download/MCLauncher-Setup.exe"><i data-i="download"></i><span data-t="downloadWin">Скачать для Windows</span></a>
-      <p class="meta" data-t="meta">Бесплатно. Windows 10 и 11, 64-бит.</p>
+      <span class="logo"><img src="assets/img/icon-256.png" width="256" height="256" alt=""></span>
+      <div class="hero-text">
+        <h1>MC LAUNCHER</h1>
+        <p class="lead" data-t="lead">Лаунчер Minecraft для Windows. Java и Bedrock, моды и обновления в одном окне.</p>
+        <a class="btn big" href="https://github.com/t0roky0/MCLauncher/releases/latest/download/MCLauncher-Setup.exe"><i data-i="download"></i><span data-t="downloadWin">Скачать для Windows</span></a>
+        <p class="meta" data-t="meta">Бесплатно. Windows 10 и 11, 64-бит.</p>
+      </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="section" id="features">
     <div class="wrap">
-      <h2 data-t="aboutTitle">О лаунчере</h2>
-      <div class="row"><h3 data-t="f1t">Java и Bedrock</h3><p data-t="f1">Оба издания в одном списке. Сохранённые серверы с пингом и иконками.</p></div>
-      <div class="row"><h3 data-t="f2t">Моды и версии</h3><p data-t="f2">Fabric, Forge, NeoForge и Quilt. Нужную Java лаунчер скачивает сам.</p></div>
-      <div class="row"><h3 data-t="f3t">Оверлей в игре</h3><p data-t="f3">Клавиша F7: чат, скриншоты, запись видео и повтор последних минут.</p></div>
-      <div class="row"><h3 data-t="f4t">Диагностика вылетов</h3><p data-t="f4">Находит мод, из-за которого падает игра, и отключает его одним нажатием.</p></div>
-      <div class="row"><h3 data-t="f5t">Лобби и голос</h3><p data-t="f5">До пяти человек, общий запуск игры и голосовая связь с шумоподавлением.</p></div>
-      <div class="row"><h3 data-t="f6t">Автообновление</h3><p data-t="f6">Новая версия скачивается в фоне и устанавливается после закрытия.</p></div>
+      <h2 data-t="aboutTitle">Возможности</h2>
+      <div class="cards">
+        <div class="card"><i data-i="java"></i><h3 data-t="f1t">Java и Bedrock</h3><p data-t="f1">Оба издания в одном списке. Сохранённые серверы с пингом и иконками.</p></div>
+        <div class="card"><i data-i="block"></i><h3 data-t="f2t">Моды и версии</h3><p data-t="f2">Fabric, Forge, NeoForge и Quilt. Нужную Java лаунчер скачивает сам.</p></div>
+        <div class="card"><i data-i="image"></i><h3 data-t="f3t">Оверлей в игре</h3><p data-t="f3">Клавиша F7: чат, скриншоты, запись видео и повтор последних минут.</p></div>
+        <div class="card"><i data-i="bug"></i><h3 data-t="f4t">Диагностика вылетов</h3><p data-t="f4">Находит мод, из-за которого падает игра, и отключает его одним нажатием.</p></div>
+        <div class="card"><i data-i="headset"></i><h3 data-t="f5t">Лобби и голос</h3><p data-t="f5">До пяти человек, общий запуск игры и голосовая связь с шумоподавлением.</p></div>
+        <div class="card"><i data-i="download"></i><h3 data-t="f6t">Автообновление</h3><p data-t="f6">Новая версия скачивается в фоне и устанавливается после закрытия.</p></div>
+      </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="section" id="install">
+    <div class="wrap">
+      <h2 data-t="installTitle">Установка</h2>
+      <ol class="steps">
+        <li><h3 data-t="s1t">Скачайте установщик</h3><p data-t="s1">Файл MCLauncher-Setup.exe, всегда последней версии.</p></li>
+        <li><h3 data-t="s2t">Запустите его</h3><p data-t="s2">Если появится SmartScreen, нажмите «Подробнее», затем «Выполнить в любом случае»: у установщика пока нет платной подписи.</p></li>
+        <li><h3 data-t="s3t">Начните играть</h3><p data-t="s3">Войдите через Xbox или играйте офлайн, выберите версию и нажмите «Launch».</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section" id="faq">
     <div class="wrap">
       <h2 data-t="faqTitle">Вопросы</h2>
       <details><summary data-t="q1">Нужна ли лицензия Minecraft?</summary><p data-t="a1">С лицензией доступны все серверы. Без Java на Xbox-аккаунте игра запускается офлайн: одиночная игра, LAN и офлайн-серверы.</p></details>
-      <details><summary data-t="q2">Почему Windows предупреждает о файле?</summary><p data-t="a2">У установщика пока нет платной цифровой подписи. В окне SmartScreen нажмите «Подробнее», затем «Выполнить в любом случае».</p></details>
+      <details><summary data-t="q3">Это официальный лаунчер?</summary><p data-t="a3">Нет. Это самостоятельный проект с открытым исходным кодом, не связанный с Mojang Studios и Microsoft.</p></details>
     </div>
   </section>
 </main>
@@ -79,8 +97,8 @@
     <p>© 2026 MC Launcher</p>
   </div>
 </footer>
-<script src="app.js?v=20261230" defer></script>
-<script src="holiday.js?v=20261230" defer></script>
-<script src="assets/js/sky.js?v=20261230" defer></script>
+<script src="app.js?v=6" defer></script>
+<script src="holiday.js?v=6" defer></script>
+<script src="assets/js/sky.js?v=6" defer></script>
 </body>
 </html>

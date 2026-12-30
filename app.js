@@ -43,3 +43,12 @@ function pixelSvg(name) {
 
 for (const el of document.querySelectorAll('i[data-i]')) el.replaceWith(pixelSvg(el.dataset.i));
 
+// the header's name and Download appear once the hero's button has scrolled away
+(function () {
+  const header = document.querySelector('.top');
+  const button = document.querySelector('.hero .btn');
+  const update = () => header.classList.toggle('scrolled', button.getBoundingClientRect().bottom < header.offsetHeight);
+  addEventListener('scroll', update, { passive: true });
+  addEventListener('resize', update);
+  update();
+})();

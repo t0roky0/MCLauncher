@@ -6,6 +6,18 @@
   'use strict';
 
   var EN = {
+    navFeatures: "Features",
+    navInstall: "Install",
+    navFaq: "Questions",
+    installTitle: "Installation",
+    s1t: "Download the installer",
+    s1: "MCLauncher-Setup.exe, always the latest version.",
+    s2t: "Run it",
+    s2: "If SmartScreen appears, press “More info”, then “Run anyway”: the installer has no paid signature yet.",
+    s3t: "Start playing",
+    s3: "Sign in with Xbox or play offline, pick a version and press “Launch”.",
+    q3: "Is this an official launcher?",
+    a3: "No. It is an independent open-source project, not associated with Mojang Studios or Microsoft.",
     pageTitle: "MC Launcher — Minecraft launcher for Windows",
     pageDesc: "A free Minecraft launcher for Windows: Java and Bedrock, mods, an in-game overlay and crash diagnostics.",
     toTop: "MC Launcher — back to top",
@@ -15,7 +27,7 @@
     downloadWin: "Download for Windows",
     lead: "A Minecraft launcher for Windows. Java and Bedrock, mods and updates in one window.",
     meta: "Free. Windows 10 and 11, 64-bit.",
-    aboutTitle: "About the launcher",
+    aboutTitle: "Features",
     f1t: "Java and Bedrock",
     f1: "Both editions in one list. Saved servers with ping and icons.",
     f2t: "Mods and versions",
@@ -31,8 +43,6 @@
     faqTitle: "Questions",
     q1: "Do I need a Minecraft licence?",
     a1: "With a licence every server is open to you. On an Xbox account without Java the game runs offline: singleplayer, LAN and offline-mode servers.",
-    q2: "Why does Windows warn about the file?",
-    a2: "The installer has no paid digital signature yet. In SmartScreen press “More info”, then “Run anyway”.",
     source: "Source code",
     disclaimer: "An unofficial launcher. Not a Minecraft product and not associated with Mojang Studios or Microsoft.",
   };
