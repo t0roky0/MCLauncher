@@ -1,8 +1,7 @@
 // MC Launcher site: the page's colour — one of the launcher's own accent
 // colours (its dye palette, muted the launcher's way), picked at random on every
 // visit and never the same twice in a row. Runs in <head>, before the first
-// paint; ?theme=<name> picks one. The hero's screenshot is the launcher in that
-// same colour (assets/shots/lobby-<name>.webp).
+// paint; ?theme=<name> picks one.
 (function () {
   'use strict';
   var THEMES = {
@@ -12,14 +11,13 @@
   var names = Object.keys(THEMES);
 
   var asked = (/[?&]theme=([a-z]+)/.exec(location.search) || [])[1];
-  var last = null;
-  try { last = localStorage.getItem('mcl-theme'); } catch (e) { /* no storage: any colour */ }
   var name = THEMES[asked] ? asked : null;
   if (!name) {
-    var pool = names.filter(function (n) { return n !== last; });
-    name = pool[Math.floor(Math.random() * pool.length)];
+    var previous = '';
+    try { previous = localStorage.getItem('mcl-theme') || ''; } catch (e) { /* storage optional */ }
+    var choices = names.filter(function (candidate) { return candidate !== previous; });
+    name = choices[Math.floor(Math.random() * choices.length)];
   }
-  try { localStorage.setItem('mcl-theme', name); } catch (e) { /* fine */ }
 
   function rgb(hex) {
     var n = parseInt(hex.slice(1), 16);
@@ -51,6 +49,7 @@
 
   // the shades, worked out from the colour as the launcher does (for emerald
   // they come out as the site's original greens)
+  try { localStorage.setItem('mcl-theme', name); } catch (e) { /* storage optional */ }
   var base = THEMES[name];
   var t = hsl(rgb(base)), H = t[0], S = Math.min(1, t[1] * 1.12), L = t[2];
   var line = hex(H, S * 1.05, Math.min(0.78, L + 0.17));
@@ -77,8 +76,6 @@
 
   window.MCL_THEME = {
     name: name,
-    shot: 'assets/shots/lobby-' + name + '.webp',
-    // the hero's particles (assets/js/sky.js)
     sky: { base: base, light: hex(H, S * 1.2, 0.76), dark: hex(H, S, 0.2) },
   };
 })();
