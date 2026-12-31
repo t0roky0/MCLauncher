@@ -28,6 +28,24 @@ function feed(text) {
   return { version: get('version'), path: get('path'), sha512: get('sha512') };
 }
 
+function uploadAsset(url, file, token) {
+  const endpoint = new URL(url);
+  if (endpoint.origin !== 'https://uploads.github.com') throw new Error('Unexpected GitHub upload host.');
+  // Pass authorization over stdin so it is absent from process arguments and files.
+  const config = [
+    `url = ${JSON.stringify(endpoint.href)}`,
+    `header = ${JSON.stringify(`Authorization: Bearer ${token}`)}`,
+    'header = "Accept: application/vnd.github+json"',
+    'header = "Content-Type: application/octet-stream"',
+  ].join('\n');
+  const result = spawnSync(process.platform === 'win32' ? 'curl.exe' : 'curl', [
+    '--config', '-', '--fail-with-body', '--silent', '--show-error',
+    '--connect-timeout', '20', '--max-time', '600', '--data-binary', `@${file}`,
+  ], { input: config, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024 });
+  if (result.error || result.status) throw new Error(`Upload failed for ${path.basename(file)}: ${result.error?.message || result.stderr.trim()}`);
+  return JSON.parse(result.stdout);
+}
+
 async function main() {
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
   const tag = `v${version}`;
@@ -73,10 +91,10 @@ async function main() {
   const signature = crypto.sign(null, Buffer.from(`mclauncher-update:1:${version}:${sha512}`), key).toString('base64');
   fs.writeFileSync(`${installer}.sig`, JSON.stringify({ version, sha512, signature }) + '\n');
   const assets = [
-    [info.path, installer],
     [`${info.path}.blockmap`, `${installer}.blockmap`],
     [`${info.path}.sig`, `${installer}.sig`],
     ['latest.yml', path.join(dir, 'latest.yml')],
+    [info.path, installer],
     ['MCLauncher-Setup.exe', installer],
   ];
   for (const [, file] of assets) fs.accessSync(file);
@@ -97,11 +115,7 @@ async function main() {
     if (existing) await api(`/releases/assets/${existing.id}`, { method: 'DELETE' });
     const data = fs.readFileSync(file);
     console.log(`Uploading ${name} (${(data.length / 1048576).toFixed(1)} MB)`);
-    const asset = await api(`${release.upload_url.split('{')[0]}?name=${encodeURIComponent(name)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: data,
-    });
+    const asset = uploadAsset(`${release.upload_url.split('{')[0]}?name=${encodeURIComponent(name)}`, file, token);
     if (
       asset.size !== data.length ||
       (asset.digest && asset.digest !== `sha256:${crypto.createHash('sha256').update(data).digest('hex')}`)
