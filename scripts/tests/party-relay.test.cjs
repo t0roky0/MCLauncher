@@ -81,6 +81,23 @@ test('members on relays with nothing in common meet through the leader', async t
   assert.equal(a.party.state().members.find(m => m.name === 'Bea').model, 'slim');
   a.party.say({ text: 'привет' });
   await until(() => b.chat.some(m => m.text === 'привет'), 'chat crosses relays');
+  const png = require('../../src/main/png-rgba').encode({width:32,height:32,data:Buffer.alloc(32*32*4,160)});
+  const image = 'data:image/png;base64,'+png.toString('base64');
+  const id = require('../../src/main/sticker-data').customId(image);
+  a.party.say({sticker:id,stickerImage:image});
+  await until(()=>b.chat.some(m=>m.sticker===id),'custom sticker crosses different relays');
+  assert.equal(b.chat.find(m=>m.sticker===id).stickerImage,image);
+  const first=a.party.chatLog().find(m=>m.text==='привет');
+  assert.equal(first.id,b.party.chatLog().find(m=>m.text==='привет').id,'stable ID across relays');
+  a.party.editMessage(first.id,'Исправленный текст\nвторая строка');
+  await until(()=>b.party.chatLog().find(m=>m.id===first.id)?.edited,'edit crosses relays');
+  b.party.reactMessage(first.from,first.id,'❤️');
+  await until(()=>a.party.chatLog().find(m=>m.id===first.id)?.reactions[b.party.selfId()]==='❤️','reaction crosses relays');
+  b.party.reactMessage(first.from,first.id,'');
+  await until(()=>a.party.chatLog().find(m=>m.id===first.id)?.reactions[b.party.selfId()]==='','reaction removed');
+  const data='data:audio/webm;base64,'+Buffer.concat([Buffer.from('1a45dfa3','hex'),Buffer.alloc(20),Buffer.from('A_OPUS OpusHead')]).toString('base64');
+  a.party.say({voiceNote:{data,durationMs:1500}});
+  await until(()=>b.party.chatLog().some(m=>m.voiceNote?.data===data),'voice note crosses relays');
 });
 
 test('heartbeats carry no skins; a changed skin goes out once as a card', async t => {

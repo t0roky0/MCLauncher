@@ -15,7 +15,7 @@ const pixel = (x, y) => {
   return [tga[at + 2], tga[at + 1], tga[at], tga[at + 3]];
 };
 
-test('Fallen Angel: white border follows the alpha silhouette, on both animated wings', () => {
+test('Fallen Angel: a thin white border (half a texel) follows the alpha silhouette, on both animated wings', () => {
   assert.equal(tga[2], 2);
   assert.equal(tga[16], 32);
   const wings = model.cubes.filter(c => !c.outline);
@@ -29,9 +29,10 @@ test('Fallen Angel: white border follows the alpha silhouette, on both animated 
       const p = pixel(Math.floor(x1 + (x + .5) * (x2 - x1) / w), Math.floor(y1 + (y + .5) * (y2 - y1) / h));
       if (!p[3]) continue;
       assert.equal(p[3], 255);
-      assert.ok(p.slice(0, 3).every(v => v <= 18), 'feathers stay near-black');
+      assert.ok(p.slice(0, 3).every(v => v <= 80), 'feathers stay dark (charcoal)');
       colors.add(p.join());
-      solid.add(`${x},${y}`);
+      // on a grid twice as fine: the border is one cell of it
+      for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) solid.add(`${x * 2 + i},${y * 2 + j}`);
     }
     const expected = new Set();
     for (const cell of solid) {
@@ -42,7 +43,7 @@ test('Fallen Angel: white border follows the alpha silhouette, on both animated 
       }
     }
     const actual = new Set();
-    const sx = (wing.to[0] - wing.from[0]) / w, sy = (wing.to[1] - wing.from[1]) / h;
+    const sx = (wing.to[0] - wing.from[0]) / w / 2, sy = (wing.to[1] - wing.from[1]) / h / 2;
     const strips = model.cubes.filter(c => c.outline && c.bone === wing.bone);
     assert.ok(strips.length);
     for (const strip of strips) {
@@ -62,10 +63,10 @@ test('Fallen Angel: white border follows the alpha silhouette, on both animated 
         actual.add(key);
       }
     }
-    assert.deepEqual(actual, expected, 'one texel outside the feathers; no rectangular frame or overdraw');
+    assert.deepEqual(actual, expected, 'half a texel outside the feathers; no rectangular frame or overdraw');
     assert.ok(model.bones.find(b => b.name === wing.bone).anim.rot);
   }
-  assert.ok(colors.size > 2, 'feather shading retained');
+  assert.ok(colors.size >= 4, 'feather shading: a step for each shade of the white wings');
 });
 
 test('Fallen Angel: Bedrock border uses white emissive pixels and inherits the wing animation', () => {

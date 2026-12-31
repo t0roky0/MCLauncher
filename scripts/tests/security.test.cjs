@@ -63,7 +63,7 @@ test('the v1 copy loses its tokens and keeps the rest', () => {
 test('a long command line puts only the JVM side in the argument file', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcl-args-test-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const deps = {electron: {app: {}}, './config': {get: () => ({})}, './installer': {}, './native': {}, './game-skins': {}, './log': {info() {}, warn() {}, error() {}, secret() {}, game() {}}};
+  const deps = {electron: {app: {}}, './config': {get: () => ({})}, './installer': {}, './native': {}, './game-skins': {}, './tuning': {}, './log': {info() {}, warn() {}, error() {}, secret() {}, game() {}}};
   const game = load('game.js', deps);
   const token = 'TOKEN-0123456789abcdef';
   const args = ['-Xmx2G', '-cp', 'x'.repeat(30000), 'net.minecraft.client.main.Main', '--username', 'Player', '--accessToken', token];

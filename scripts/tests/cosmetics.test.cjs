@@ -8,6 +8,7 @@ const vm = require('node:vm');
 function load(month) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcl-cos-'));
   const deps = {
+    './local-economy': { owned: () => ({}) },
     './paths': { appDir: dir, asset: (...p) => path.join(__dirname, '../../assets', ...p) },
     './log': { info() {}, warn() {} },
     // a receipt "signed" for a device: sig = 'ok:' + its device key (the real check: receipts.test.cjs)
@@ -119,7 +120,7 @@ test('every item has a rarity and a class (head, back or a pet)', () => {
   c.init();
   const items = c.view().items;
   assert.equal(items.filter((i) => !i.shop).length, 5); // the event's
-  assert.equal(items.filter((i) => i.shop).map((i) => i.id).sort().join(), 'angel_wings,balaboom,capybara,devil_horns,devil_wings,enderman,fallen_wings,halo,horned_halo,santa_hat,warden'); // the shop's
+  assert.equal(items.filter((i) => i.shop).map((i) => i.id).sort().join(), 'angel_wings,axolotl_hat,balaboom,camel,capybara,chick,devil_horns,devil_wings,enderman,fallen_wings,halo,headphones,horned_halo,magic_wings,mushroom_hat,pink_wings,plush_bunny,pumpkin_hat,santa_hat,scarlet_wings,sheep,straw_hat,teddy_bear,top_hat,traffic_cone,warden'); // the shop's
   for (const it of items) {
     assert.ok(['common', 'rare', 'epic', 'legendary'].includes(it.rarity), it.id);
     assert.ok(['head', 'back', 'pet'].includes(it.slot), it.id);

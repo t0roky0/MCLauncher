@@ -4,14 +4,14 @@
 // packs · on the head · on the back · pets), as tiles: a click puts one in the
 // showcase. A hat or wings come in a pack: the pack is what's bought. Only
 // what's sold is here (the event's things are on the Skins page, with their quests).
-// Coins and purchases are our server's (src/main/shop.js): what it says is
-// shown, a purchase goes through it; coins are paid for with YooKassa (the
-// page opens in the browser, main.js says when it's done).
+// Coins, purchases and seasonal gifts are saved locally by src/main/shop.js.
+import { holidayGift } from '../holiday-gift.js';
 import { h, swap, bag } from '../dom.js';
 import { t, getLang } from '../i18n.js';
 import { icon } from '../icons.js';
 import { api, store, onEvent, shortCoins } from '../core.js';
-import { button, toast, confirmDialog, spinner, modal } from '../ui.js';
+import { button, toast, confirmDialog, spinner, dropdown } from '../ui.js';
+import { showList } from '../quests-ui.js';
 import { SkinStage } from '../skin3d.js';
 import { currentAppearance } from '../appearance.js';
 
@@ -21,6 +21,8 @@ const num = (n) => Math.floor(n).toLocaleString(getLang() === 'en' ? 'en-US' : '
 const iconUrl = (id) => `mcl://app/assets/cosmetics/${id}/icon.png`;
 const TABS = ['all', 'packs', 'head', 'back', 'pets'];
 const RANK = { legendary: 0, epic: 1, rare: 2, common: 3 };
+// the order of the tiles: the rarer first (A→Z among the same), the cheaper first, A→Z
+const SORTS = ['rarity', 'cheap', 'name'];
 
 // the coin (assets/images/coin.png, the user's 8×8 pixel art) at a whole multiple: 2 → 16 px, 3 → 24 px, 4 → 32 px
 const coin = (times = 3) => h('img.coin', { src: 'mcl://app/assets/images/coin.png', alt: '', draggable: false, style: { width: `${times * 8}px`, height: `${times * 8}px` } });
@@ -37,29 +39,49 @@ function frame(v, bottom, top, aspect = v.camera.aspect) {
   v.playerWrapper.position.y = -(top + bottom) / 2;
 }
 
-export function mount(root) {
+export function mount(root, params) {
   const life = bag();
   let state = null; // the shop's: coins, packs
   let busy = false;
+  let giftBusy = false;
+  let disposed = false;
   let tab = 'all';
   let chosen = ''; // the showcase's entry (its key)
+  let query = ''; // what's typed in the search, lower case
+  let sort = 'rarity';
+  // from Skins: a thing pointed at there, shown here (its own tile, else its pack's)
+  let pick = (params && params.pick) || '';
 
   const balance = h('b.shop-coins', '—');
+  const earnButton = button(null, { icon: 'plus', cls: 'btn-icon shop-earn', title: t('shop.earn'), onClick: earnCoins });
+  earnButton.setAttribute('aria-label', t('shop.earn'));
   const wallet = h(
     'div.shop-wallet',
     { 'data-tip': t('shop.balanceTip') },
     coin(3),
     balance,
-    button(t('shop.topUp'), { icon: 'plus', cls: 'btn-sm shop-topup', onClick: topUp }),
+    earnButton,
   );
   const heroText = h('div.shop-feature-text');
   const hero = h('div.shop-feature.shop-hero', heroText);
   const tabs = h('div.shop-tabs', { role: 'tablist' });
+  // the search and the order: made once, so typing keeps its focus while the tiles change under it
+  const searchInput = h('input.input.shop-search', { type: 'search', placeholder: t('shop.searchPh'), spellcheck: false });
+  searchInput.addEventListener('input', () => {
+    query = searchInput.value.trim().toLocaleLowerCase();
+    render();
+  });
+  const sortBox = dropdown(SORTS.map((k) => ({ value: k, label: t(`shop.sort.${k}`) })), sort, (v) => { sort = v; render(); }, { cls: 'shop-sort' });
+  const bar = h('div.shop-bar', tabs, h('div.grow'), h('div.shop-search-wrap', icon('search'), searchInput), sortBox);
   const grid = h('div.shop-grid');
-  const body = h('div.page-body.shop-body', hero, tabs, grid);
-  root.append(h('div.page-head', h('div.page-title', t('shop.title')), h('div.grow'), wallet), body);
+  const giftHost = h('div.ny-gift-host');
+  const body = h('div.page-body.shop-body', giftHost, hero, bar, grid);
+  life.add(() => { disposed = true; });
+  const holidayTimer = setInterval(() => load(false), 60000);
+  life.add(() => clearInterval(holidayTimer));
+  root.append(h('div.page-head', h('div', h('div.page-title', t('shop.title')), h('div.hint', t('shop.earnHint'))), h('div.grow'), wallet), body);
 
-  // a payment done (main.js tells about it), another account signed in: as it is now
+  // A local reward or account change refreshes the visible balance.
   life.add(onEvent('shop:changed', (st) => {
     if (st) {
       state = st;
@@ -87,10 +109,20 @@ export function mount(root) {
   }
   // a tab's: "all" is what's to be had (a pack, not its things again)
   const inTab = (e, which) => (which === 'all' ? !e.part : which === 'packs' ? e.kind === 'pack' : which === 'pets' ? e.kind === 'pet' : e.kind === which);
-  // the new first, then what's to be bought, what's got; the rarer first
-  const order = (e) => (e.featured ? 0 : 10) + (e.owned ? 40 : 0) + (RANK[(e.item || e.items[0] || {}).rarity] ?? 3);
   const rarity = (e) => (e.item || e.items[0] || {}).rarity || 'common';
   const title = (e) => (e.part ? named(e.item) : named(e.pack));
+  const byName = (a, b) => title(a).localeCompare(title(b), getLang() === 'en' ? 'en' : 'ru');
+  const byRarity = (a, b) => (RANK[rarity(a)] ?? 3) - (RANK[rarity(b)] ?? 3);
+  const SORTERS = {
+    rarity: (a, b) => byRarity(a, b) || byName(a, b),
+    // what's got can't be bought again: after the rest
+    cheap: (a, b) => a.owned - b.owned || (a.pack.price || 0) - (b.pack.price || 0) || byRarity(a, b) || byName(a, b),
+    name: byName,
+  };
+  const ordered = (list) => list.sort(SORTERS[sort] || SORTERS.rarity);
+  // the search: a thing's or its pack's name (either language), its rarity's, its kind's
+  const words = (e) => [e.pack.name, e.pack.nameEn, ...e.items.flatMap((i) => [i.name, i.nameEn, t(`cos.rarity.${i.rarity}`), t(`cos.slot.${i.slot}`)])].filter(Boolean).join(' ').toLocaleLowerCase();
+  const found = (e) => !query || words(e).includes(query);
   const kind = (e) => (e.kind === 'pack' ? t('shop.pack') : t(`cos.slot.${e.kind}`));
 
   // ---- the showcase's figure: one at a time, made again for what's chosen ----
@@ -108,7 +140,8 @@ export function mount(root) {
     const canvas = h('canvas');
     const view = h('div.shop-view', canvas);
     const stageBox = h('div.shop-stage', h('div.shop-stage-wait', spinner('lg')));
-    const stage = new SkinStage(canvas, { width: 260, height: 340, hit: stageBox });
+    // (the monitor's every frame, as the lobby: 60 looked like 60 on a fast monitor)
+    const stage = new SkinStage(canvas, { width: 260, height: 340, hit: stageBox, fps: 0 });
     stage.setAutoRotate(!pet);
     stage.viewer.autoRotateSpeed = 0.6;
     // Held by the mouse: it stands still (turning it by itself while the
@@ -168,6 +201,7 @@ export function mount(root) {
   // ---- the showcase's words: what it is, its story, what's in it, its price ----
   function showcase(e) {
     hero.style.setProperty('--ev', e.color || 'var(--acc)');
+    hero.classList.toggle('santa-banner', e.items.some(item => item.id === 'santa_hat'));
     const kicker = [e.featured ? t('shop.featured') : null, kind(e)].filter(Boolean).join(' · ');
     const story = local(e.pack.tagline);
     // a pack's things (a thing of a pack: the pack's, this one marked)
@@ -208,7 +242,7 @@ export function mount(root) {
       art,
       h('div.shop-tile-kicker', kind(e)),
       h('div.shop-tile-name', { title: title(e) }, title(e)),
-      e.part ? h('div.shop-tile-from', t('shop.inPack', { name: named(e.pack) })) : h('div.shop-tile-from', t(`cos.rarity.${rarity(e)}`)),
+      e.part ? h('div.shop-tile-from', t('shop.inPack', { name: named(e.pack) })) : h('div.shop-tile-from.rar', t(`cos.rarity.${rarity(e)}`)),
       foot,
     );
     el.style.setProperty('--ev', e.color || 'var(--acc)');
@@ -226,6 +260,8 @@ export function mount(root) {
 
   // ---- what's drawn ------------------------------------------------------------
   function render() {
+    if (disposed) return;
+    swap(giftHost, holidayGift(state?.gift, giftBusy, claimGift));
     balance.textContent = state && state.coins != null ? shortCoins(state.coins) : '—';
     balance.title = state && state.coins != null ? num(state.coins) : '';
     wallet.classList.toggle('offline', !!state && !state.online);
@@ -238,23 +274,29 @@ export function mount(root) {
       return;
     }
     hero.hidden = false;
-    // the tabs, each with how many things it has
+    const hits = all.filter(found);
+    // the tabs, each with how many things it has (of what's searched for)
     swap(tabs, TABS.map((k) => {
-      const n = all.filter((e) => inTab(e, k)).length;
+      const n = hits.filter((e) => inTab(e, k)).length;
       const pick = () => {
         if (tab === k) return;
         tab = k;
         render();
         // the tab's first in the showcase, unless what's there is in it already
-        const here = all.filter((e) => inTab(e, k)).sort((a, b) => order(a) - order(b));
+        const here = ordered(all.filter((e) => inTab(e, k) && found(e)));
         if (here.length && !here.some((e) => e.key === chosen)) choose(here[0].key, false);
       };
-      return h('button.shop-tab', { type: 'button', role: 'tab', class: k === tab ? 'active' : '', 'aria-selected': k === tab ? 'true' : 'false', disabled: !n, onclick: pick },
+      return h('button.shop-tab', { type: 'button', role: 'tab', class: k === tab ? 'active' : '', 'aria-selected': k === tab ? 'true' : 'false', disabled: !n && k !== tab, onclick: pick },
         h('span', t(`shop.tab.${k}`)), h('span.shop-tab-n', String(n)));
     }));
-    const shownHere = all.filter((e) => inTab(e, tab)).sort((a, b) => order(a) - order(b));
-    if (!all.some((e) => e.key === chosen)) chosen = (all.filter((e) => inTab(e, 'all')).sort((a, b) => order(a) - order(b))[0] || all[0]).key;
-    swap(grid, shownHere.map(tile));
+    if (pick) {
+      const e = all.find((x) => x.key === `item:${pick}`) || all.find((x) => !x.part && x.items.some((i) => i.id === pick));
+      if (e) chosen = e.key;
+      pick = '';
+    }
+    const shownHere = ordered(hits.filter((e) => inTab(e, tab)));
+    if (!all.some((e) => e.key === chosen)) chosen = (ordered(all.filter((e) => inTab(e, 'all')))[0] || all[0]).key;
+    swap(grid, shownHere.length ? shownHere.map(tile) : h('div.shop-empty.shop-nothing', icon('search'), t('shop.nothing', { q: searchInput.value.trim() })));
     showcase(all.find((e) => e.key === chosen));
   }
 
@@ -267,54 +309,43 @@ export function mount(root) {
     render();
   }
 
-  // ---- money: YooKassa through our server ---------------------------------------------
-  const coinPacks = () => ((state && state.products) || []).filter((p) => p.coins > 0);
-  const rub = (v) => `${num(Math.round(Number(v)))} ₽`;
-
-  async function startPay(product) {
-    if (!product) {
-      toast(t('shop.payUnavailable'), { kind: 'warn', timeout: 7000 });
-      return;
-    }
-    let res = null;
+  async function claimGift() {
+    if (giftBusy) return;
+    giftBusy = true;
+    render();
     try {
-      res = await api('shop:pay', product.id);
+      const res = await api('shop:gift');
+      if (disposed) return;
+      state = res.state;
+      if (res.ok) {
+        const item = state.gift.item;
+        toast(t('shop.giftWon', { name: item ? named(item) : '' }), { kind: 'ok', icon: 'sparkle', timeout: 8000 });
+      } else toast(t(res.error === 'complete' ? 'shop.giftComplete' : 'shop.giftEnded'), { kind: 'info' });
     } catch (e) {
-      toast(e.message, { kind: 'error' });
-      return;
+      if (!disposed) toast(e.message, { kind: 'error' });
+    } finally {
+      giftBusy = false;
+      render();
     }
-    if (res.ok) toast(t('shop.payOpened'), { kind: 'info', icon: 'coin', timeout: 10000 });
-    else if (res.error === 'unavailable') toast(t('shop.payUnavailable'), { kind: 'warn', timeout: 7000 });
-    else if (res.error === 'offline') toast(t('shop.offline'), { kind: 'error' });
-    else toast(t('shop.payFailed'), { kind: 'error' });
   }
 
-  // "Top up": the coin packs, the biggest the best deal
-  function topUp() {
-    const packs = coinPacks();
-    if (!packs.length) {
-      toast(t(state && state.online ? 'shop.payUnavailable' : 'shop.offline'), { kind: 'warn', timeout: 7000 });
-      return;
+  async function earnCoins() {
+    try {
+      const quests = await api('quests:refresh');
+      if (!quests || !quests.account) {
+        toast(t('shop.earnLogin'), { kind: 'info', timeout: 8000 });
+      } else if (!quests.quests?.length) {
+        toast(t('shop.offline'), { kind: 'warn' });
+      } else showList(quests);
+    } catch (e) {
+      toast(e.message, { kind: 'error' });
     }
-    const best = packs.reduce((a, b) => (b.coins / Number(b.rub) > a.coins / Number(a.rub) ? b : a));
-    let dialog = null;
-    const cards = packs.map((p) => {
-      const el = h('button.shop-pack', { type: 'button' },
-        p === best && packs.length > 1 ? h('span.shop-pack-best', t('shop.best')) : null,
-        coin(4), h('b', num(p.coins)), h('span.shop-pack-label', t('shop.coinsWord')), h('div.shop-pack-rub', rub(p.rub)));
-      el.addEventListener('click', () => {
-        dialog.close();
-        startPay(p);
-      });
-      return el;
-    });
-    dialog = modal({ title: t('shop.topUpTitle'), width: 520, body: [h('div.shop-packs', cards), h('div.shop-pay-note', t('shop.payNote'))], buttons: [{ label: t('common.cancel'), value: false }] });
   }
 
   async function purchase(pack) {
     if (busy) return;
     if (state.coins != null && state.coins < pack.price) {
-      toast(t('shop.noFunds', { price: num(pack.price), coins: shortCoins(state.coins) }), { kind: 'warn', icon: 'coin', timeout: 8000, action: { label: t('shop.topUp'), onClick: topUp } });
+      toast(t('shop.noFunds', { price: num(pack.price), coins: shortCoins(state.coins) }), { kind: 'warn', icon: 'coin', timeout: 8000, action: { label: t('shop.earn'), onClick: earnCoins } });
       return;
     }
     if (!(await confirmDialog(t('shop.confirmTitle'), t('shop.confirm', { name: named(pack), price: num(pack.price) }), { ok: t('shop.buy'), danger: false }))) return;
@@ -330,7 +361,7 @@ export function mount(root) {
     if (res) {
       state = res.state;
       if (res.ok) toast(t('shop.bought', { name: named(pack) }), { kind: 'ok', icon: 'sparkle', timeout: 8000 });
-      else if (res.error === 'funds') toast(t('shop.noFunds', { price: num(pack.price), coins: shortCoins(state.coins || 0) }), { kind: 'warn', icon: 'coin', timeout: 8000, action: { label: t('shop.topUp'), onClick: topUp } });
+      else if (res.error === 'funds') toast(t('shop.noFunds', { price: num(pack.price), coins: shortCoins(state.coins || 0) }), { kind: 'warn', icon: 'coin', timeout: 8000, action: { label: t('shop.earn'), onClick: earnCoins } });
       else if (res.error === 'offline') toast(t('shop.offline'), { kind: 'error' });
       else toast(t('shop.failed'), { kind: 'error' });
     }

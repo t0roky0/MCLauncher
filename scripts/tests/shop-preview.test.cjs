@@ -7,7 +7,7 @@ const vm = require('node:vm');
 test('shop showcase: dragging stops auto rotation, refresh preserves the canvas, resize preserves user zoom', async () => {
   const nodes = [], stages = [], observers = [], requests = [];
   const h = (tag, ...args) => {
-    const node = { tag, children: [], swaps: 0, replaced: 0, style: { setProperty() {} }, classList: { add() {}, toggle() {} },
+    const node = { tag, children: [], swaps: 0, replaced: 0, style: { setProperty() {} }, classList: { add() {}, toggle() {} }, value: '', addEventListener() {}, setAttribute() {},
       append(...els) { this.children.push(...els.flat().filter(x => x && x.tag)); },
       replaceChildren(...els) { this.children = els.filter(x => x && x.tag); this.replaced++; },
       getBoundingClientRect: () => ({ width: 210, height: 380 }) };
@@ -29,10 +29,10 @@ test('shop showcase: dragging stops auto rotation, refresh preserves the canvas,
   }
   const source = fs.readFileSync(path.join(__dirname, '../../src/renderer/js/pages/shop.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace('export function mount', 'function mount');
-  const ctx = { h, SkinStage, Map, Math, Promise, t: s => s, getLang: () => 'en',
+  const ctx = { holidayGift: () => null, setInterval: () => 0, clearInterval() {}, h, SkinStage, Map, Math, Promise, t: s => s, getLang: () => 'en',
     swap: (node, ...els) => { node.children = els.flat().filter(x => x && x.tag); node.swaps++; },
     bag: () => { const callbacks = []; return { add: f => callbacks.push(f), dispose: () => callbacks.forEach(f => f()) }; },
-    icon: () => h('svg'), button: () => h('button'), spinner: () => h('span'),
+    icon: () => h('svg'), button: () => h('button'), spinner: () => h('span'), dropdown: () => h('button'),
     onEvent: () => () => {}, shortCoins: (n) => String(n), store: { get: () => ({}) }, currentAppearance: () => Promise.resolve({url:'skin',model:'classic'}),
     api: () => new Promise(resolve => requests.push(resolve)),
     ResizeObserver: class { constructor(f) { this.callback = f; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } },

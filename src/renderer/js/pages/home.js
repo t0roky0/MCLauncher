@@ -4,19 +4,17 @@
 import { h, swap, bag, debounce } from '../dom.js';
 import { t } from '../i18n.js';
 import { icon, blockUrl } from '../icons.js';
-import { api, onEvent, store, timeAgo, dayAgo, formatBytes, formatDuration, formatMb, stageText, remote } from '../core.js';
+import { api, onEvent, store, timeAgo, dayAgo, formatBytes, formatDuration, formatMb, stageText } from '../core.js';
 import { button, iconButton, showMenu, confirmDialog, toast, spinner, setButtonLabel } from '../ui.js';
 import { renderMotd } from '../motd.js';
 import { serverIcon } from '../server-icons.js';
-import { LobbyStage, PartyFigure, setLobbyFps, EMOTE_IDS, posePreview, STEVE } from '../skin3d.js';
+import { LobbyStage, PartyFigure, setLobbyFps, STEVE } from '../skin3d.js';
 import { currentAppearance, appearanceKey } from '../appearance.js';
-import { openPartyDialog, planFor, planWorld, partyMe, kickMember } from '../party-ui.js';
+import { openPartyDialog, planFor, partyMe, kickMember, xboxFriendItem, joinFriendLobby } from '../party-ui.js';
 import { partyPanel } from '../party-panel.js';
-import * as voice from '../voice.js';
-import { memberVoice, paintVoice } from '../voice-indicator.js';
 import { eventPromo, shopPromo } from '../cosmetics-panel.js';
 import { questsPromo } from '../quests-ui.js';
-import { Particles, THEMES, autoTheme } from '../particles.js';
+import { Particles } from '../particles.js';
 
 // world mode → badge sprite (icons.js)
 const MODE_SPRITE = { survival: 'survival', hardcore: 'hardcore', creative: 'creative', adventure: 'survival', spectator: 'creative' };
@@ -42,11 +40,9 @@ export function mount(root, params, { go }) {
   const slots = h('div.lobby-slots');
   const frame = h('div.hero-frame', h('div.lobby-bg'), h('div.lobby-rays'), pcanvas, h('div.lobby-pedestal'), skinCanvas, skinHit, nameTag, slots);
   const heroInfo = h('div.hero-info');
-  const picker = h('div.pose-picker');
 
   // Party slots either side of the player: empty ones invite (the party
-  // dialog), taken ones show who's in — in 3D, in their own skin, playing
-  // the emotes they play.
+  // dialog), taken ones show who's in — in 3D, in their own skin.
   const slotEls = [0, 1, 2, 3].map(() => h('button.lobby-slot', { type: 'button', onclick: () => openPartyDialog(), oncontextmenu: (e) => slotMenu(e, e.currentTarget.dataset.member) }));
   slots.append(...slotEls);
   const figures = new Map(); // member id → { figure, canvas, slot }
@@ -65,29 +61,25 @@ export function mount(root, params, { go }) {
     figures.delete(id);
   }
   life.add(() => [...figures.keys()].forEach(dropFigure));
-  life.add(onEvent('party:emote', ({ from, id }) => {
-    const f = figures.get(from);
-    if (f) f.figure.playEmote(id);
-  }));
-  // the leader right-clicks a friend's figure (or name) to show them out
+  // right click on a friend's figure (or name): Xbox friends; the leader can also show them out
   function slotMenu(ev, id) {
     const p = store.get('party') || {};
     const m = (p.members || []).find((x) => x.id === id);
-    if (!p.leader || !m || m.self) return;
+    if (!m || m.self) return;
+    const items = [xboxFriendItem(m), p.leader && { label: t('party.kick'), icon: 'userMinus', danger: true, onClick: () => kickMember(m) }].filter(Boolean);
+    if (!items.length) return;
     ev.preventDefault();
     ev.stopPropagation();
-    showMenu(null, [{ label: t('party.kick'), icon: 'userMinus', danger: true, onClick: () => kickMember(m) }], { x: ev.clientX, y: ev.clientY });
+    showMenu(null, items, { x: ev.clientX, y: ev.clientY });
   }
   function renderSlots() {
     const p = store.get('party') || {};
     const others = p.active ? p.members.filter((m) => !m.self) : [];
     slotEls.forEach((el, i) => {
       const m = others[i];
-      // The back row only with someone standing there: an empty far "Invite"
-      // isn't shown (the shop's ad is in that corner; invite from the lobby's window).
-      // Update visibility even when the cached contents are still "empty".
-      el.hidden = i >= 2 && !m;
-      const key = m ? `${m.id}|${m.name}|${m.leader}|${m.model}|${(m.skin || '').length}|${(m.cape || '').length}` : 'empty';
+      // No empty \"Invite\" boxes: inviting is the small button bottom left.
+      el.hidden = !m;
+      const key = m ? `${m.id}|${m.name}|${m.leader}|${m.model}|${(m.cos || []).join()}|${m.skin || ''}|${m.cape || ''}` : 'empty';
       if (el.dataset.key === key) return;
       el.dataset.key = key;
       el.dataset.member = m?.id || "";
@@ -98,7 +90,7 @@ export function mount(root, params, { go }) {
         return;
       }
       el.setAttribute('aria-label', m.name);
-      // the same member in the same place keeps their figure (and emote)
+      // the same member in the same place keeps their figure
       let f = figures.get(m.id);
       if (f && f.slot !== i) {
         dropFigure(m.id);
@@ -122,29 +114,16 @@ export function mount(root, params, { go }) {
       f.figure.setCape(m.cape || '').catch(() => {});
       // and what they wear from the launcher's cosmetics
       f.figure.setCosmetics(m.cos || []).catch(() => {});
-      swap(el, h('span.slot-name', m.leader ? h('span.leader-crown', { html: CROWN }) : null, h('span', m.name), h('span.voice-indicator')), f.canvas);
+      swap(el, h('span.slot-name', m.leader ? h('span.leader-crown', { html: CROWN }) : null, h('span', m.name)), f.canvas);
     });
     placeNames();
     // members who left take their figures with them
     const present = new Set(others.slice(0, 4).map((m) => m.id));
     for (const id of [...figures.keys()]) if (!present.has(id)) dropFigure(id);
-    paintLobbyVoice();
   }
 
-  function paintLobbyVoice() {
-    const members = (store.get('party') || {}).members || [];
-    const call = voice.voiceState();
-    paintVoice(nameTag.querySelector('.voice-indicator'), memberVoice({self:true}, call));
-    for (const el of slotEls) {
-      const m = members.find(m => m.id === el.dataset.member);
-      if (m) paintVoice(el.querySelector('.voice-indicator'), memberVoice(m, call));
-    }
-  }
-  life.add(voice.onVoice(paintLobbyVoice));
-
-  const stage = new LobbyStage(skinCanvas, { width: 260, height: 320, onClick: () => togglePicker(), hit: skinHit });
+  const stage = new LobbyStage(skinCanvas, { width: 260, height: 320, hit: skinHit });
   life.add(() => stage.dispose());
-  stage.setPose('idle');
   stage.onPlaced = () => placeNames();
   let stageHeight = 0;
   // Names just over each figure's top — its head, or the hat on it — not over
@@ -171,15 +150,26 @@ export function mount(root, params, { go }) {
   particles.setPalette(paletteFromAccent());
   particles.setTheme(cfg0.lobbyParticles || 'auto');
 
-  const poseBtn = button(t('lobby.pose'), { icon: 'emote', cls: 'lobby-tool', onClick: () => togglePicker() });
-  const fxBtn = button(t('lobby.particles'), { icon: 'sparkle', cls: 'lobby-tool', onClick: (e, el) => particlesMenu(el) });
-  const side = h('div.lobby-side', poseBtn, fxBtn);
 
   // In a party: the chat and voice dock, from a button on the right.
   const chatBadge = h('span.chat-badge', { hidden: true });
-  const chatBtn = button(t('chat.open'), { icon: 'chat', cls: 'lobby-tool', onClick: () => toggleChat() });
-  chatBtn.append(chatBadge);
-  const sideRight = h('div.lobby-side.right', { hidden: true }, chatBtn);
+  const partyBtn = button(null, { icon: 'userPlus', cls: 'lobby-tool', title: t('party.open'), onClick: () => openPartyDialog() });
+  const chatBtn = button(null, { icon: 'chat', cls: 'lobby-tool', title: t('chat.open'), onClick: () => toggleChat() });
+  // not in a party and a friend's lobby is open: in with one click, even if
+  // the pop-up was missed (the code goes along by itself)
+  let friendLobby = null;
+  const friendBtn = button(' ', { icon: 'right', variant: 'primary', cls: 'lobby-world', onClick: () => friendLobby && joinFriendLobby(friendLobby) });
+  const chatSlot = h('div.dock-item', chatBtn, chatBadge);
+  frame.append(h('div.lobby-dock', partyBtn, chatSlot, friendBtn));
+  function renderFriendBtn() {
+    const inParty = !!(store.get('party') || {}).active;
+    friendLobby = inParty ? null : (store.get('friendLobbies') || []).find((l) => l.count < l.capacity) || null;
+    friendBtn.hidden = !friendLobby;
+    if (friendLobby) setButtonLabel(friendBtn, t('party.joinFriendBtn', { name: friendLobby.gamertag }));
+  }
+  life.add(store.on(['friendLobbies', 'party'], renderFriendBtn));
+  renderFriendBtn();
+  api('friends:lobbies').then((list) => store.set({ friendLobbies: list || [] })).catch(() => {});
   // the running event, small, under the corner's tags: a click opens it in Skins
   const promo = eventPromo(go);
   life.add(promo.dispose);
@@ -190,14 +180,13 @@ export function mount(root, params, { go }) {
   const quests = questsPromo();
   life.add(quests.dispose);
   // the event, the shop's ad under it, the week's quests at the bottom (the event gone: they move up)
-  const rightTools = h('div.lobby-right-tools', heroInfo, sideRight, promo.el, shopAd.el, quests.el);
+  const rightTools = h('div.lobby-right-tools', promo.el, shopAd.el, quests.el);
   let dock = null;
   function toggleChat(force) {
     const open = typeof force === 'boolean' ? force : !dock;
     if (open && !dock) {
-      togglePicker(false);
       dock = partyPanel({ onClose: () => toggleChat(false) });
-      dock.el.classList.add('party-dock');
+      dock.el.classList.add('party-dock', 'left');
       hero.appendChild(dock.el);
       store.set({ partyUnread: 0, partyPanelOpen: true });
     } else if (!open && dock) {
@@ -206,16 +195,15 @@ export function mount(root, params, { go }) {
       dock = null;
       store.set({ partyPanelOpen: false });
     }
-    rightTools.hidden = !!dock;
     chatBtn.classList.toggle('active', !!dock);
     renderChatBtn();
   }
   function renderChatBtn() {
     const p = store.get('party') || {};
-    sideRight.hidden = !p.active;
+    chatSlot.hidden = !p.active;
     if (!p.active && dock) toggleChat(false);
     const n = store.get('partyUnread') || 0;
-    chatBadge.textContent = n > 9 ? '9+' : String(n);
+    chatBadge.textContent = n > 99 ? '99+' : String(n);
     chatBadge.hidden = !n || !!dock;
   }
   life.add(store.on(['party', 'partyUnread'], renderChatBtn));
@@ -246,7 +234,6 @@ export function mount(root, params, { go }) {
   ro.observe(frame);
   life.add(() => ro.disconnect());
 
-  let skinInfo = { url: STEVE, model: 'classic' };
   let skinToken = 0;
   life.add(() => { skinToken++; });
   const onSkinChanged = () => loadLobbySkin();
@@ -260,7 +247,6 @@ export function mount(root, params, { go }) {
     const token = ++skinToken;
     const next = await currentAppearance();
     if (token !== skinToken) return;
-    skinInfo = next;
     try {
       const image = new Image();
       image.crossOrigin = 'anonymous';
@@ -275,83 +261,48 @@ export function mount(root, params, { go }) {
       console.warn('Lobby skin could not be loaded:', error.message);
       await stage.setSkin(STEVE, 'classic');
     }
-    if (picker.classList.contains('open')) renderPicker();
   }
 
   function renderNameTag() {
     const p = store.get('party') || {};
     const crown = !p.active || p.leader;
-    swap(nameTag, crown ? h('span.leader-crown', { 'data-tip': t('lobby.leader'), html: CROWN }) : null, h('span', nameTag.dataset.name || 'Player'), p.active ? h('span.voice-indicator') : null);
-    paintLobbyVoice();
+    swap(nameTag, crown ? h('span.leader-crown', { 'data-tip': t('lobby.leader'), html: CROWN }) : null, h('span', nameTag.dataset.name || 'Player'));
   }
 
-  function renderPicker() {
-    const grid = h('div.pose-grid');
-    for (const id of EMOTE_IDS) {
-      const img = h('img.loading', { alt: '' });
-      posePreview(skinInfo.url, skinInfo.model, id).then((d) => {
-        img.src = d;
-        img.classList.remove('loading');
-      }).catch(() => {});
-      const card = h('button.pose-card', { type: 'button', 'aria-label': t(`pose.${id}`) }, img, h('span', t(`pose.${id}`)));
-      card.addEventListener('click', () => {
-        stage.playEmote(id);
-        togglePicker(false);
-        // friends in the party see it on your figure in their lobby
-        if ((store.get('party') || {}).active) api('party:emote', id).catch(() => {});
-      });
-      grid.appendChild(card);
-    }
-    swap(picker, h('div.pose-head', icon('emote'), t('lobby.poseTitle'), h('div', { style: { flex: '1' } }), iconButton('x', { cls: 'btn-sm', variant: 'ghost', onClick: () => togglePicker(false) })), grid);
-  }
-
-  function togglePicker(force) {
-    const open = typeof force === 'boolean' ? force : !picker.classList.contains('open');
-    if (open) {
-      renderPicker();
-      toggleFlyout(false);
-      togglePanel(false);
-      toggleChat(false);
-    }
-    picker.classList.toggle('open', open);
-    poseBtn.classList.toggle('active', open);
-  }
-
-  function particlesMenu(anchor) {
-    const current = (store.get('config') || {}).lobbyParticles || 'auto';
-    showMenu(
-      anchor,
-      THEMES.map((id) => ({
-        label: id === 'auto' ? t('lobby.autoNow', { name: t(`particles.${autoTheme()}`) }) : t(`particles.${id}`),
-        checked: id === current,
-        onClick: () => {
-          particles.setTheme(id);
-          const cfg = store.get('config');
-          store.set({ config: { ...cfg, lobbyParticles: id } });
-          api('config:set', { lobbyParticles: id }).catch(() => {});
-        },
-      })),
-      { align: 'left' },
-    );
-  }
-
-  // The lobby keeps moving while a game runs; it stops only while the window
-  // is hidden or minimised. "Fewer animations" stills the figure and the
-  // particles (the figure stays, drawn when it changes).
+  // How often the lobby draws, by who's looking (a launcher in the background
+  // should cost next to nothing):
+  //   the window focused (you're in it): the monitor's every frame;
+  //   behind another window (you're elsewhere): 30;
+  //   a game running: still while the game has the screen (its frames are the
+  //     ones that matter), 30 when the launcher is brought up over it;
+  //   hidden or minimised: nothing.
+  // Focus is asked of the window each time (a flag kept from the start could
+  // stick at "not focused": the page loads before the window is shown).
+  // "Fewer animations" stills the figure and the particles (drawn when it changes).
   let windowVisible = true;
+  const inUse = () => document.hasFocus();
   function syncActivity() {
     const cfg = store.get('config') || {};
     const busy = (store.get('running') || []).length > 0;
     const still = !!cfg.reduceMotion;
     stage.setPaused(still);
     for (const f of figures.values()) f.figure.setPaused(still);
-    // 60 while anyone can see it (the monitor's every frame, 144 or 240,
-    // kept a core busy); with a game running, 30 — the game keeps its frames
-    setLobbyFps(!windowVisible ? 0 : busy ? 30 : 60);
-    particles.fps = busy ? 30 : 60;
-    if (still || !windowVisible) particles.stop();
+    const fps = !windowVisible ? 0 : busy ? (inUse() ? 30 : 0) : inUse() ? Infinity : 30;
+    setLobbyFps(fps);
+    particles.fps = fps === Infinity ? 0 : fps;
+    if (still || !fps) particles.stop();
     else particles.start();
   }
+  // focus and visibility change: the rate follows (a click into the window counts too)
+  const resync = () => syncActivity();
+  for (const ev of ['focus', 'blur']) window.addEventListener(ev, resync);
+  document.addEventListener('visibilitychange', resync);
+  window.addEventListener('pointerdown', resync, { passive: true });
+  life.add(() => {
+    for (const ev of ['focus', 'blur']) window.removeEventListener(ev, resync);
+    document.removeEventListener('visibilitychange', resync);
+    window.removeEventListener('pointerdown', resync);
+  });
   life.add(onEvent('win:visible', (v) => {
     windowVisible = !!v;
     syncActivity();
@@ -376,6 +327,21 @@ export function mount(root, params, { go }) {
   const launchBtn = button(t('launch.play'), { variant: 'primary', cls: 'launch-btn', onClick: onLaunch });
   // while a download/launch runs: the fill behind, the loading arc in front
   launchBtn.prepend(progress, h('div.launch-spin', spinner('md')));
+  // a long label gets a smaller size instead of being cut off at both ends
+  function fitLaunch() {
+    const label = launchBtn.querySelector('.btn-label');
+    label.style.fontSize = '';
+    label.style.letterSpacing = '';
+    for (const size of [26, 22, 19, 16]) {
+      if (label.scrollWidth <= label.clientWidth) return;
+      label.style.fontSize = `${size}px`;
+      label.style.letterSpacing = size < 22 ? '0' : '1px';
+    }
+  }
+  const fitRo = new ResizeObserver(fitLaunch);
+  fitRo.observe(launchBtn);
+  life.add(() => fitRo.disconnect());
+  document.fonts.ready.then(fitLaunch);
   const worldsBtn = button(t('launch.worldsShort'), { cls: 'launch-side worlds-btn', title: t('launch.worlds'), onClick: () => toggleFlyout() });
   // its icon is held by reference: the button's first child is the sheen strip
   let worldsIcon = icon('block');
@@ -386,7 +352,7 @@ export function mount(root, params, { go }) {
   const flyout = h('div.flyout');
   const panel = h('div.inst-panel');
   const launchbar = h('div.launchbar', instBtn, launchBtn, worldsBtn, folderBtn);
-  const hero = h('div.hero', frame, side, rightTools, picker, launchbar, caption, flyout, panel);
+  const hero = h('div.hero', frame, heroInfo, rightTools, launchbar, caption, flyout, panel);
   root.append(hero);
   // The corner's cards above the launch bar: when the event, the quests and the
   // shop's ad don't all fit, the ad goes (the shop has its own tab)
@@ -451,6 +417,11 @@ export function mount(root, params, { go }) {
   }
 
   function renderLaunch() {
+    drawLaunch();
+    fitLaunch();
+  }
+
+  function drawLaunch() {
     const task = store.get('task') || {};
     const e = selected();
     const run = e ? runningFor(e.id) : null;
@@ -532,7 +503,18 @@ export function mount(root, params, { go }) {
   // still downloading) and, for a member, waiting on the leader.
   function partyState() {
     const p = store.get('party') || {};
-    if (!p.active || p.members.length < 2 || runningFor((selected() || {}).id)) return {};
+    if (!p.active || p.members.length < 2) return {};
+    const dest = !p.leader && !p.prep && p.destination;
+    if (dest) {
+      const invited = !!store.get('worldInvite');
+      const playing = (store.get('running') || []).length > 0;
+      if (playing && !invited) return { text: t('party.leaderStarts'), label: t('launch.running'), disabled: true };
+      const { plan } = dest;
+      const text = plan.mode === 'world' ? t('party.planWorld', { world: esc(plan.worldName) }) : t('party.planServer', { server: esc(plan.server) });
+      if (joining.id === dest.id && Date.now() < joining.until) return { text, label: t('party.connecting'), disabled: true };
+      return { text, label: t(plan.mode === 'world' ? 'party.enterWorld' : 'party.enterServer'), join: dest };
+    }
+    if (runningFor((selected() || {}).id)) return {};
     const names = Object.fromEntries(p.members.map((m) => [m.id, m.name]));
     if (p.prep) {
       const states = p.prep.states || {};
@@ -558,10 +540,33 @@ export function mount(root, params, { go }) {
     return {};
   }
 
+  // into the leader's world or server; the button waits while we connect
+  let joining = { id: '', until: 0 };
+  let joinTimer = null;
+  life.add(() => clearTimeout(joinTimer));
+  async function joinLeader(dest) {
+    joining = { id: dest.id, until: Date.now() + 20000 };
+    clearTimeout(joinTimer);
+    joinTimer = setTimeout(renderLaunch, 20100);
+    renderLaunch();
+    try {
+      if (!(await api('party:acceptWorld'))) joining.until = 0;
+    } catch (err) {
+      joining.until = 0;
+      toast(err.message, { kind: 'error' });
+    }
+    renderLaunch();
+  }
+
   async function onLaunch() {
     const task = store.get('task') || {};
     if (task.busy) {
       api('installs:cancel');
+      return;
+    }
+    const { join } = partyState();
+    if (join) {
+      joinLeader(join);
       return;
     }
     const e = selected();
@@ -574,11 +579,10 @@ export function mount(root, params, { go }) {
         api('party:cancelPlay').catch(() => {});
         return;
       }
-      // everyone gets the version ready first; the game starts for all when
-      // they are — onto the server, into the leader's world, or just the version
-      const server = ((p.plan && p.plan.server) || '').trim();
+      // Regular Play starts the selected version. Only a world/server tile
+      // supplies a destination; otherwise the leader chooses inside Minecraft.
       try {
-        await api('party:play', planFor(e, server, planWorld(p.plan)), e.id);
+        await api('party:play', planFor(e, ''), e.id);
       } catch (err) {
         toast(err.message, { kind: 'error' });
       }
@@ -614,7 +618,6 @@ export function mount(root, params, { go }) {
     const open = typeof force === 'boolean' ? force : !panel.classList.contains('open');
     if (open === panel.classList.contains('open')) return;
     if (open) {
-      togglePicker(false);
       toggleFlyout(false);
       // line the panel up with the picker button
       panel.style.left = `${instBtn.getBoundingClientRect().left - hero.getBoundingClientRect().left}px`;
@@ -760,7 +763,6 @@ export function mount(root, params, { go }) {
     flyout.classList.toggle('open', open);
     worldsBtn.classList.toggle('open', open);
     if (open) {
-      togglePicker(false);
       togglePanel(false);
       renderFlyout();
     }
@@ -801,7 +803,7 @@ export function mount(root, params, { go }) {
             'div.world-thumb',
             { class: w.hasIcon ? '' : 'no-icon', style: { backgroundImage: w.hasIcon ? `url("mcl://world/${encodeURIComponent(w.installId)}/${encodeURIComponent(w.folder)}")` : null } },
             w.hasIcon ? null : icon('creative', { scale: 4, cls: 'world-fallback' }),
-            h('span.mode', { 'data-tip': t(`mode.${w.mode}`) }, icon(MODE_SPRITE[w.mode] || 'survival')),
+            h('span.mode', { 'data-tip': t(`mode.${w.mode}`) }, icon(w.hardcoreDead?'hardcore-dead':MODE_SPRITE[w.mode]||'survival')),
           );
           const card = h(
             'div.world-card',
@@ -882,13 +884,12 @@ export function mount(root, params, { go }) {
     if (document.querySelector('.menu') && document.querySelector('.menu').contains(ev.target)) return;
     if (flyout.classList.contains('open') && !flyout.contains(ev.target) && !worldsBtn.contains(ev.target)) toggleFlyout(false);
     if (panel.classList.contains('open') && !panel.contains(ev.target) && !instBtn.contains(ev.target)) togglePanel(false);
-    if (picker.classList.contains('open') && !picker.contains(ev.target) && !poseBtn.contains(ev.target) && ev.target !== skinHit) togglePicker(false);
   };
   document.addEventListener('mousedown', closeOnOutside);
   life.add(() => document.removeEventListener('mousedown', closeOnOutside));
   const onKey = (e) => {
     if (document.querySelector('.overlay')) return;
-    const open = [[picker, togglePicker], [panel, togglePanel], [flyout, toggleFlyout]].find(([el]) => el.classList.contains('open'));
+    const open = [[panel, togglePanel], [flyout, toggleFlyout]].find(([el]) => el.classList.contains('open'));
     if (e.key === 'Escape' && open && !document.querySelector('.menu')) {
       e.stopPropagation();
       open[1](false);
@@ -908,7 +909,10 @@ export function mount(root, params, { go }) {
 
   // ---- wiring ---------------------------------------------------------------------------
   let lastAccent = cfg0.accentColor;
+  let lastParticleTheme = cfg0.lobbyParticles || 'auto';
   life.add(store.on('config', (cfg) => {
+    const theme = cfg.lobbyParticles || 'auto';
+    if (theme !== lastParticleTheme) { lastParticleTheme = theme; particles.setTheme(theme); }
     if (cfg.accentColor !== lastAccent) {
       lastAccent = cfg.accentColor;
       // the CSS variables update first; read them on the next frame
@@ -920,17 +924,15 @@ export function mount(root, params, { go }) {
     renderLaunch();
     if (panel.classList.contains('open')) renderPanel();
   };
-  life.add(store.on(['installs', 'config', 'running', 'task', 'party'], refresh));
+  life.add(store.on(['installs', 'config', 'running', 'task', 'party', 'worldInvite'], refresh));
   let planFor_ = '';
   life.add(store.on(['party', 'config', 'installs'], () => {
     renderSlots();
     renderNameTag();
     const p = store.get('party') || {};
     const e = selected();
-    if (!p.active || !p.leader || !e) return;
-    // the world belongs to the installation it was picked in
-    const keep = p.plan && p.plan.mode === 'world' && p.plan.installName === e.name ? planWorld(p.plan) : null;
-    const plan = planFor(e, (p.plan && p.plan.server) || '', keep);
+    if (!p.active || !p.leader || !e || p.prep) return;
+    const plan = planFor(e, '');
     const key = JSON.stringify(plan);
     if (key === planFor_ || (p.plan && JSON.stringify(p.plan) === key)) return;
     planFor_ = key;

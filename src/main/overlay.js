@@ -4,8 +4,10 @@
 // talking, our mic, and launcher news (a friend online, a lobby invite,
 // someone came into the lobby, a message) in place of Windows' pop-ups.
 //
-// Like Discord's or Game Bar's, it draws over windowed and borderless games;
-// exclusive fullscreen (Java's F11 on some drivers) can hide it. Nothing is
+// Like Discord's or Game Bar's, it draws over windowed and borderless games
+// (Java's fullscreen is borderless unless "exclusive fullscreen" is on: game.js
+// starts it so that SDL neither keeps it over every window nor minimizes it when
+// the menu takes the focus); exclusive fullscreen can still hide it. Nothing is
 // injected into the game: the window only follows the game's client area.
 //
 // Its key (F7 by default) opens the menu over the game, Game Bar style: the
@@ -21,10 +23,11 @@ const config = require('./config');
 const log = require('./log');
 const { faceOf } = require('./notify-icons');
 const capture = require('./capture');
+const { OverlayNotices } = require('./overlay-notices');
+const notices = new OverlayNotices();
 
 const TICK_MS = 150;
 const MIC_TOAST_MS = 1600;
-const MAX_TOASTS = 4;
 const DEFAULT_ACCENT = '#4caf50';
 // the player's accent, else the default green
 const accent = () => {
@@ -37,8 +40,6 @@ let ready = false;
 let timer = null;
 let voice = null; // the page's voice state, as the old voice HUD got it
 let voiceAt = 0;
-let toasts = [];
-let seq = 0;
 let lastSent = '';
 let lastBounds = '';
 let muteTimer = null;
@@ -74,7 +75,7 @@ const voiceLive = () => !!(voice && voice.on && Date.now() - voiceAt < 3000);
 function wanted() {
   const s = settings();
   if (!s.enabled) return false;
-  return interactive() || !!capture.state().recording || (s.voice !== 'off' && voiceLive()) || toasts.length > 0;
+  return interactive() || !!capture.state().recording || (s.voice !== 'off' && voiceLive()) || notices.hud().length > 0;
 }
 
 // Steve's face for anyone without a skin of their own (a letter looked like a bug).
@@ -153,10 +154,11 @@ function menuView() {
   try {
     const p = require('./party').state();
     lobby = { active: !!p.active, code: p.code || '', members: (p.members || []).length };
-    chat = require('./party').chatLog().slice(-40).map((m) => ({ id: m.id, name: m.name, text: m.text, sticker: !!m.sticker, self: !!m.self, at: m.at }));
+    chat = require('./party').chatLog().slice(-40).map((m) => ({ id: m.id, name: m.name, text: m.text, sticker: !!m.sticker, voiceNote:!!m.voiceNote, edited:!!m.edited, self: !!m.self, at: m.at }));
   } catch { /* no lobby */ }
   return {
     tab,
+    notices: notices.pending(),
     micOff: !!v.micOff,
     deaf: !!v.deaf,
     voiceMode: v.mode || 'vad',
@@ -170,8 +172,8 @@ function menuView() {
     replay: capture.state().replay,
     replayOn: !!settings().replay,
     replayName: settings().replayName || '',
-    // the game settings (both games): config.game, the zoom key's name, and what Bedrock's module says works
-    game: { ...(config.get().game || {}), keyName: require('./game-comfort').keyName((config.get().game || {}).zoomKey || 'KeyC') },
+    // the game settings (both games): config.game, and what Bedrock's module says works
+    game: { ...(config.get().game || {}) },
     bedrock: require('./bedrock-bridge').comfort(),
     // the week's quests (quests.js): read in the menu only, never put over the game
     quests: require('./quests').view(),
@@ -267,6 +269,7 @@ function close() {
   if (badge && !badge.isDestroyed()) badge.destroy();
   badge = null;
   mode = 'hud';
+  require('./game-skins').overlayMenu(false);
   if (riding) native.followWindow(null);
   riding = 0;
   if (win && !win.isDestroyed()) win.destroy();
@@ -277,7 +280,6 @@ function close() {
 // What the page draws: its settings and the live parts.
 function pageState() {
   const s = settings();
-  const now = Date.now();
   return {
     ru: ru(),
     accent: accent(),
@@ -294,13 +296,11 @@ function pageState() {
     voice: voiceView(),
     menu: menuView(),
     rec: capture.state().recording,
-    toasts: toasts.map(({ id, title, text, kind, icon, face, avatar, thumb, at, ms }) => ({ id, title, text, kind, icon, face, avatar, thumb, left: Math.max(0, ms - (now - at)) })),
+    toasts: notices.hud(),
   };
 }
 
 function tick() {
-  const now = Date.now();
-  toasts = toasts.filter((t) => now - t.at < t.ms);
   if (!wanted()) {
     close();
     return;
@@ -318,6 +318,7 @@ function tick() {
       applyMode(false);
     }
   }
+  if (interactive()) require('./game-skins').overlayMenu(true);
   updateBadge(fg && !interactive() ? fg : null);
   if (!fg) {
     if (win && win.isVisible()) win.hide();
@@ -341,9 +342,15 @@ function tick() {
     const now = win.getBounds();
     if (Math.abs(now.width - bounds.width) > 1 || Math.abs(now.height - bounds.height) > 1) win.setBounds(bounds);
   }
+  // a game on the whole screen may put itself over every other window (Bedrock,
+  // older SDL/GLFW games): the overlay goes back on top of it
+  if (!front && win.isVisible()) {
+    const d = screen.getDisplayMatching(bounds).bounds;
+    if (bounds.x <= d.x && bounds.y <= d.y && bounds.width >= d.width && bounds.height >= d.height) win.moveTop();
+  }
   if (!ready) return;
   const state = pageState();
-  const text = JSON.stringify({ ...state, toasts: state.toasts.map((t) => t.id) });
+  const text = JSON.stringify({ ...state, toasts: state.toasts.map(({ left, ...t }) => t) });
   if (text !== lastSent) {
     lastSent = text;
     win.webContents.send('overlay:state', state);
@@ -369,11 +376,14 @@ function applyMode(giveBack = true) {
   protect();
   if (interactive()) {
     // the menu takes the keyboard and mouse: the game lets the cursor go
+    // (a GLFW game in fullscreen is told first that it's our menu: it stays up)
+    require('./game-skins').overlayMenu(true);
     win.setFocusable(true);
     win.setIgnoreMouseEvents(false);
     win.show();
     if (!native.focusWindow(win.getNativeWindowHandle())) win.focus();
   } else {
+    require('./game-skins').overlayMenu(false);
     win.setIgnoreMouseEvents(true);
     win.setFocusable(false);
     win.blur();
@@ -387,6 +397,7 @@ function setMode(next) {
   if (next === mode) return;
   if (next !== 'hud' && mode === 'hud' && !gameInFront() && !front) return;
   if (next !== 'hud' && mode === 'hud') menuSince = Date.now();
+  if (next === 'menu' && mode === 'hud' && notices.pending().length) tab = 'notices';
   mode = next;
   lastSent = '';
   if (interactive()) {
@@ -415,7 +426,16 @@ function action(name, value) {
   const v = config.get().voice || {};
   switch (name) {
     case 'tab':
-      if (['voice', 'chat', 'capture', 'game', 'quests'].includes(value)) tab = value;
+      if (['voice', 'chat', 'capture', 'game', 'quests', 'notices'].includes(value)) tab = value;
+      break;
+    case 'notice': {
+      if (!interactive() || !Number.isInteger(value?.id) || !Number.isInteger(value?.index)) break;
+      const response = notices.respond(value.id, value.index);
+      response.finally(() => { lastSent = ''; tick(); });
+      break;
+    }
+    case 'dismissNotice':
+      if (interactive() && Number.isInteger(value)) notices.dismiss(value);
       break;
     case 'mic':
       config.updateSettings({ voice: { ...v, micOff: !v.micOff } });
@@ -607,12 +627,14 @@ function setVoice(value) {
 
 // News over the game. true: shown there; false: the caller uses Windows'
 // own notification (or its window) instead.
-function toast({ title = '', text = '', kind = 'info', icon = '', face = '', avatar = '', thumb = '', ms = 0 } = {}) {
+function toast({ title = '', text = '', kind = 'info', icon = '', face = '', avatar = '', thumb = '', ms = 0, actions = [], key = '', valid } = {}) {
   const s = settings();
   if (!s.enabled || s.notifications === false || (!gameInFront() && !interactive())) return false;
-  toasts.push({
-    id: ++seq,
-    at: Date.now(),
+  // An invitation must have a way to receive input. Without a menu binding,
+  // leave it to the desktop notification instead of an unclickable banner.
+  if (actions.length && !s.editKey?.length && !interactive()) return false;
+  notices.add({
+    key, valid, actions,
     ms: ms || (s.toastSeconds || 6) * 1000,
     title: String(title).slice(0, 80),
     text: String(text).slice(0, 200),
@@ -622,7 +644,6 @@ function toast({ title = '', text = '', kind = 'info', icon = '', face = '', ava
     avatar: typeof avatar === 'string' && /^https:\/\//.test(avatar) ? avatar : '',
     thumb: typeof thumb === 'string' && thumb.startsWith('data:image/png;base64,') && thumb.length < 80000 ? thumb : '',
   });
-  if (toasts.length > MAX_TOASTS) toasts = toasts.slice(-MAX_TOASTS);
   run();
   tick();
   return true;

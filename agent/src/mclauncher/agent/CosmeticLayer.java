@@ -65,6 +65,23 @@ public final class CosmeticLayer {
     float bx, by, bz, burstPeriod, burstEvery, burstDur, burstOffset;
     // …and a blink: squashed top to bottom (how much, every, how long, from when)
     float squash, blinkEvery, blinkDur, blinkOffset;
+    // magic: an endless turn (degrees a second) and a soft swell (how much, over the part's period)
+    float sx, sy, sz, pulse;
+    // a second wave on top of the swing: its turn, period and phase
+    float ex, ey, ez, alsoPeriod, alsoPhase;
+    // the part it sits in (an ear on a head that turns), -1: none
+    int parent = -1;
+  }
+
+  // A part inside another: after its own turn, its parents' in turn, each
+  // about its own pivot (a normal: no pivots). Eight deep at most.
+  static void withParents(Mesh m, float[][] rot, Part part, float[] v, boolean normal) {
+    for (int u = part.parent, hops = 0; u >= 0 && u < rot.length && hops < 8; u = m.parts.get(u).parent, hops++) {
+      Part up = m.parts.get(u);
+      if (!normal) { v[0] -= up.px; v[1] -= up.py; v[2] -= up.pz; }
+      turn(rot[u], v);
+      if (!normal) { v[0] += up.px; v[1] += up.py; v[2] += up.pz; }
+    }
   }
 
   static final class Mesh {
@@ -167,6 +184,29 @@ public final class CosmeticLayer {
   }
   static File textureFile(String id) { return new File(dir, id + ".png"); }
 
+  // A cosmetic's picture: the launcher writes it sealed (<id>.mcx, AES-128-GCM —
+  // Mojang's Java 8u51 refuses 256-bit keys —, src/main/sealed.js: the same key,
+  // from the same pieces), opened here in memory; an older launcher's plain
+  // <id>.png still reads as it is.
+  static InputStream texture(String id) throws Exception {
+    File sealedFile = new File(dir, id + ".mcx");
+    if (!sealedFile.isFile()) return new FileInputStream(textureFile(id));
+    byte[] all = Files.readAllBytes(sealedFile.toPath());
+    if (all.length < 32 || all[0] != 'M' || all[1] != 'C' || all[2] != 'X' || all[3] != '1') throw new java.io.IOException("not a sealed picture: " + id);
+    java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+    sha.update(new byte[] { 0x6d, 0x63, 0x6c, 0x2d, 0x63, 0x6f, 0x73, 0x6d });
+    sha.update("etics:sealed:1".getBytes(StandardCharsets.UTF_8));
+    sha.update(new byte[] { (byte) 0xa7, (byte) 0xf3, (byte) 0xc1, (byte) 0x9e, 0x5b, 0x0d, 0x42, (byte) 0xe8 });
+    javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+    c.init(javax.crypto.Cipher.DECRYPT_MODE, new javax.crypto.spec.SecretKeySpec(java.util.Arrays.copyOf(sha.digest(), 16), "AES"),
+        new javax.crypto.spec.GCMParameterSpec(128, java.util.Arrays.copyOfRange(all, 4, 16)));
+    // Java wants the tag after the text; the file has it before
+    byte[] body = new byte[all.length - 32 + 16];
+    System.arraycopy(all, 32, body, 0, all.length - 32);
+    System.arraycopy(all, 16, body, all.length - 32, 16);
+    return new java.io.ByteArrayInputStream(c.doFinal(body));
+  }
+
   private static String[] wornBy(Object player) throws Exception {
     String name = null;
     try {
@@ -246,6 +286,10 @@ public final class CosmeticLayer {
             part.bx = u[0]; part.by = u[1]; part.bz = u[2]; part.burstPeriod = u[3]; part.burstEvery = u[4]; part.burstDur = u[5]; part.burstOffset = u[6];
             part.squash = u[7]; part.blinkEvery = u[8]; part.blinkDur = u[9]; part.blinkOffset = u[10];
           }
+          if (p.length >= 30) { float[] g = floats(p, 26, 4); part.sx = g[0]; part.sy = g[1]; part.sz = g[2]; part.pulse = g[3]; }
+          if (p.length >= 36) { float[] o = floats(p, 30, 5); part.ex = o[0]; part.ey = o[1]; part.ez = o[2]; part.alsoPeriod = o[3]; part.alsoPhase = o[4]; }
+          // the part it sits in: the line's last number
+          if (p.length >= 31) part.parent = (int) Float.parseFloat(p[p.length - 1]);
           m.parts.add(part);
           break;
         }
@@ -283,16 +327,11 @@ public final class CosmeticLayer {
     catch (NoSuchMethodException old) { location = identifier.getConstructor(String.class, String.class).newInstance("mclauncher", "cosmetics/" + id); }
     Class<?> image = type("image", "com.mojang.blaze3d.platform.NativeImage");
     Object img;
-    InputStream in = new FileInputStream(textureFile(id));
+    InputStream in = texture(id);
     try { img = method(image, "image.read", "read", InputStream.class).invoke(null, in); } finally { in.close(); }
-    Class<?> dynamic = type("dynamicTexture", "net.minecraft.client.renderer.texture.DynamicTexture");
-    Object tex;
-    try { tex = dynamic.getConstructor(Supplier.class, image).newInstance((Supplier<String>) () -> "mclauncher cosmetic " + id, img); }
-    catch (NoSuchMethodException old) { tex = dynamic.getConstructor(image).newInstance(img); }
     Object mc = client();
     if (textureManager == null) textureManager = method(mc.getClass(), "client.getTextureManager", "getTextureManager").invoke(mc);
-    Class<?> abstractTexture = type("abstractTexture", "net.minecraft.client.renderer.texture.AbstractTexture");
-    method(textureManager.getClass(), "textureManager.register", "register", identifier, abstractTexture).invoke(textureManager, location, tex);
+    registerTexture(textureManager, identifier, location, image, img, id);
     if (entityCutout == null) {
       Class<?> types = type("renderTypes", "net.minecraft.client.renderer.rendertype.RenderTypes");
       entityCutout = method(types, "renderTypes.entityCutoutNoCull", "entityCutout", identifier);
@@ -308,6 +347,37 @@ public final class CosmeticLayer {
     return entityCutout.invoke(null, location);
   }
 
+  // 26.4 uses TextureProvider/TextureResources; earlier clients own a DynamicTexture.
+  // Select by API availability, never by a hard-coded game version.
+  private static void registerTexture(Object manager, Class<?> identifier, Object location, Class<?> image, Object img, final String id) throws Exception {
+    Supplier<String> label = () -> "mclauncher cosmetic " + id;
+    Class<?> dynamic = null;
+    try { dynamic = type("dynamicTexture", "net.minecraft.client.renderer.texture.DynamicTexture"); }
+    catch (ClassNotFoundException newer) { /* provider API below */ }
+    if (dynamic != null) {
+      Object tex;
+      try { tex = dynamic.getConstructor(Supplier.class, image).newInstance(label, img); }
+      catch (NoSuchMethodException old) { tex = dynamic.getConstructor(image).newInstance(img); }
+      Class<?> abstractTexture = type("abstractTexture", "net.minecraft.client.renderer.texture.AbstractTexture");
+      method(manager.getClass(), "textureManager.register", "register", identifier, abstractTexture).invoke(manager, location, tex);
+      return;
+    }
+    Class<?> resources = type("textureResources", "net.minecraft.client.renderer.texture.TextureResources");
+    Object gpu = null;
+    boolean registered = false;
+    try {
+      gpu = resources.getMethod("from2dImage", Supplier.class, image).invoke(null, label, img);
+      Class<?> external = type("externalTextureProvider", "net.minecraft.client.renderer.texture.ExternalTextureProvider");
+      Class<?> provider = type("textureProvider", "net.minecraft.client.renderer.texture.TextureProvider");
+      Object tex = external.getConstructor(resources).newInstance(gpu);
+      manager.getClass().getMethod("registerProvider", identifier, provider).invoke(manager, location, tex);
+      registered = true;
+    } finally {
+      image.getMethod("close").invoke(img);
+      if (!registered && gpu != null) resources.getMethod("close").invoke(gpu);
+    }
+  }
+
   private static void draw(Object layer, Object[] args, List<Mesh> list) throws Exception {
     Object poseStack = args[2], buffers = args[3], state = args[5];
     final int light = (Integer) args[4];
@@ -321,7 +391,8 @@ public final class CosmeticLayer {
       geometryType = type("customGeometry", "net.minecraft.client.renderer.SubmitNodeCollector$CustomGeometryRenderer");
       Class<?> collector = type("collector", "net.minecraft.client.renderer.SubmitNodeCollector");
       for (Method m : collector.getMethods()) {
-        if (m.getName().equals(PartyBridge.setting("collector.submitCustomGeometry", "submitCustomGeometry")) && m.getParameterTypes().length == 3) submitCustom = m;
+        // an obfuscated game has more than one short name alike: the one taking the renderer
+        if (m.getName().equals(PartyBridge.setting("collector.submitCustomGeometry", "submitCustomGeometry")) && m.getParameterTypes().length == 3 && m.getParameterTypes()[2] == geometryType) submitCustom = m;
       }
       if (submitCustom == null) throw new NoSuchMethodException("submitCustomGeometry");
     }
@@ -556,7 +627,7 @@ public final class CosmeticLayer {
       float[] r = part != null ? rot[pi] : null;
       // the normal (for the light): the part's turn, then the pose's
       v[0] = m.faces[o + 1]; v[1] = m.faces[o + 2]; v[2] = m.faces[o + 3];
-      if (r != null) turn(r, v);
+      if (r != null) { turn(r, v); withParents(m, rot, part, v, true); }
       if (m.bobPeriod > 0) { float x = v[0] * sc + v[2] * ss, z = -v[0] * ss + v[2] * sc; v[0] = x; v[2] = z; }
       float nx = n[0] * v[0] + n[3] * v[1] + n[6] * v[2];
       float ny = n[1] * v[0] + n[4] * v[1] + n[7] * v[2];
@@ -570,6 +641,7 @@ public final class CosmeticLayer {
           w[0] -= part.px; w[1] -= part.py; w[2] -= part.pz;
           turn(r, w);
           w[0] += part.px; w[1] += part.py; w[2] += part.pz;
+          withParents(m, rot, part, w, false);
         }
         if (m.bobPeriod > 0) {
           float x = w[0] - m.cx, z = w[2] - m.cz;
@@ -631,8 +703,10 @@ public final class CosmeticLayer {
       double u = into(time + p.burstOffset, p.burstEvery);
       if (u < p.burstDur) kick = (float) (Math.sin(2 * Math.PI * u / p.burstPeriod) * Math.sin(Math.PI * u / p.burstDur));
     }
-    double x = Math.toRadians(p.rx + p.ax * k + p.wx * wind + p.bx * kick), y = Math.toRadians(p.ry + p.ay * k + p.wy * wind + p.by * kick),
-        z = Math.toRadians(p.rz + p.az * k + p.wz * wind + p.bz * kick);
+    float more = p.alsoPeriod > 0 ? (float) Math.sin(2 * Math.PI * time / p.alsoPeriod + p.alsoPhase) : 0;
+    double x = Math.toRadians(p.rx + p.ax * k + p.wx * wind + p.bx * kick + p.ex * more + (p.sx * time) % 360),
+        y = Math.toRadians(p.ry + p.ay * k + p.wy * wind + p.by * kick + p.ey * more + (p.sy * time) % 360),
+        z = Math.toRadians(p.rz + p.az * k + p.wz * wind + p.bz * kick + p.ez * more + (p.sz * time) % 360);
     double cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
     // a blink: squashed top to bottom (about its pivot) before the turn
     double s = 1;
@@ -640,7 +714,18 @@ public final class CosmeticLayer {
       double u = into(time + p.blinkOffset, p.blinkEvery);
       if (u < p.blinkDur) s = 1 - p.squash * Math.sin(Math.PI * u / p.blinkDur);
     }
-    // Rz * Ry * Rx (* the blink's squash on y)
+    // magic's swell: the whole part bigger and smaller about its pivot
+    double g = p.pulse != 0 && p.period > 0 ? 1 + p.pulse * Math.sin(2 * Math.PI * time / p.period + p.phase) : 1;
+    if (g != 1) {
+      float[] m = rotationMatrix(cx, sx, cy, sy, cz, sz, s);
+      for (int i = 0; i < m.length; i++) m[i] *= (float) g;
+      return m;
+    }
+    return rotationMatrix(cx, sx, cy, sy, cz, sz, s);
+  }
+
+  // Rz * Ry * Rx (* the blink's squash on y)
+  private static float[] rotationMatrix(double cx, double sx, double cy, double sy, double cz, double sz, double s) {
     return new float[] {
       (float) (cz * cy), (float) ((cz * sy * sx - sz * cx) * s), (float) (cz * sy * cx + sz * sx),
       (float) (sz * cy), (float) ((sz * sy * sx + cz * cx) * s), (float) (sz * sy * cx - cz * sx),

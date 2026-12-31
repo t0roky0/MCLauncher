@@ -105,7 +105,7 @@ function lines(l) {
     for (const [key, value] of Object.entries(l.mappings || {})) out.push(`#party\t${key}\t${value}`);
     if (role === 'member' && l.join) out.push(`#party\tjoin\t${l.join}`);
   }
-  // the overlay's game settings (zoom, brightness…: agent Comfort.java)
+  // the overlay's game settings (VSync, auto sprint…: agent Comfort.java)
   out.push(...require('./game-comfort').agentLines());
   if (!l.skins) return out;
   const taken = new Set();
@@ -119,12 +119,13 @@ function lines(l) {
   }
   const visible = nearby.state().members || [];
   for (const m of [...visible, ...((p.active && p.members) || [])]) {
-    if (m.self || taken.has(String(m.name).toLowerCase())) continue;
+    const name = m.game || m.name;
+    if (m.self || taken.has(String(name).toLowerCase())) continue;
     const png = pngOfDataUrl(m.skin);
     const cape = pngOfDataUrl(m.cape);
     if (!png && !cape) continue;
-    taken.add(String(m.name).toLowerCase());
-    out.push(entry({ uuid: m.id && /^[a-f0-9]{32}$/.test(m.id) ? m.id : config.offlineUuid(m.name), name: m.name, model: m.model, png, cape }, l.assetsRoot));
+    taken.add(String(name).toLowerCase());
+    out.push(entry({ uuid: m.id && /^[a-f0-9]{32}$/.test(m.id) ? m.id : config.offlineUuid(name), name, model: m.model, png, cape }, l.assetsRoot));
   }
   out.push(...cosmeticLines(l, [...visible, ...((p.active && p.members) || [])]));
   return out;
@@ -150,7 +151,7 @@ function cosmeticLines(l, others) {
     out.push(`#cos\t${name}\t${list.join(',')}`);
   };
   add(l.identity && l.identity.name, require('./cosmetics').worn());
-  for (const m of others) if (!m.self) add(m.name, m.cos);
+  for (const m of others) if (!m.self) add(m.game || m.name, m.cos);
   return out.length ? [`#cosdir\t${baked.dir}`, ...out] : [];
 }
 
@@ -187,6 +188,26 @@ function hookParty() {
   });
 }
 
+// The overlay's menu is open (overlay.js): a GLFW game in fullscreen (1.13–1.21,
+// agent Comfort.java) stays up when the menu takes its focus — anything else
+// that takes it still sends it down. Set before the menu takes the focus,
+// touched every second while it's open: a launcher gone leaves no flag the
+// games still believe.
+const MENU_FLAG = path.join(DATA_DIR, 'overlay-menu');
+let menuTouched = 0;
+function overlayMenu(open) {
+  try {
+    if (!open) {
+      if (menuTouched) fs.rmSync(MENU_FLAG, { force: true });
+      menuTouched = 0;
+    } else if (launches.size && Date.now() - menuTouched > 1000) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(MENU_FLAG, String(process.pid));
+      menuTouched = Date.now();
+    }
+  } catch { /* the game goes down under the menu, as before */ }
+}
+
 // The agent jar can't be read from inside app.asar by Java: a copy goes
 // next to the launcher's data, named by its content.
 async function agentJar() {
@@ -206,9 +227,9 @@ async function agentJar() {
 // it's switched off or there's nothing to show.
 async function prepare({ self, accountId = '', identity = null, assetsRoot, offline = false, lan = false, installId = '', mappings = {}, partyBridge = false }) {
   const skins = config.get().gameSkins !== false;
-  // the overlay's game settings work through it too (zoom, brightness…)
+  // the overlay's game settings work through it too (VSync, auto sprint…)
   const g = config.get().game || {};
-  const comfort = !!(g.zoom || g.fullbright || g.autoSprint || g.noFire || (g.vsync && g.vsync !== 'game'));
+  const comfort = !!(g.autoSprint || g.noFire || (g.vsync && g.vsync !== 'game'));
   // offline accounts always get it: a party world may need the join step
   if (!skins && !offline && !lan && !partyBridge && !comfort) return null;
   try {
@@ -259,4 +280,4 @@ function cleanup() {
   });
 }
 
-module.exports = { prepare, cleanup, cacheFile, refresh };
+module.exports = { prepare, cleanup, cacheFile, refresh, overlayMenu };

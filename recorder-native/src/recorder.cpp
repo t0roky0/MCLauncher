@@ -19,13 +19,14 @@
 //   {"cmd":"save","file":"…mp4","seconds":60}     (replay)
 //   {"cmd":"stop"}                                 (also: stdin closes)
 // Events: {"ev":"started","width":…,"height":…}, {"ev":"saved","seconds":…},
-//         {"ev":"stopped","seconds":…}, {"ev":"error","msg":"…"}.
+//         {"ev":"stopped","seconds":…,"frames":…,"lost":…,"refused":…,"reshaped":…,"hidden":…,"error":"0x…"},
+//         {"ev":"error","msg":"…"}.
 
 #include <windows.h>
 #include <timeapi.h>
 #include <d3d11.h>
 #include <d3d10.h>
-#include <dxgi1_2.h>
+#include <dxgi1_5.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -203,6 +204,12 @@ struct Screen {
   UINT width = 0, height = 0;      // the video: the monitor's size (even)
   HWND window = nullptr;
   bool fresh = false;              // a new desktop picture since the last frame
+  LONGLONG retryAt = 0;            // when a lost duplication is tried again
+  // for the log, when the video comes out black: pictures taken, duplications
+  // lost or refused (the last error), pictures of a new size or format,
+  // pictures with the game's window not on the screen
+  int frames = 0, lost = 0, refused = 0, reshaped = 0, hidden = 0;
+  HRESULT lastError = S_OK;
 
   // The video is the monitor's size from the start: the game's window — small
   // at first, maximized later, fullscreen — is scaled into it (black bars
@@ -239,17 +246,31 @@ struct Screen {
     t.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     t.Width = width; t.Height = height;
     CHECK(device->CreateTexture2D(&t, nullptr, &latest), "frame texture");
-    t.Width = dw; t.Height = dh;
-    CHECK(device->CreateTexture2D(&t, nullptr, &desktop), "desktop texture");
     // black until the first picture
     ComPtr<ID3D11RenderTargetView> rt;
     if (SUCCEEDED(device->CreateRenderTargetView(latest.Get(), nullptr, &rt))) { const float black[4] = {0, 0, 0, 1}; ctx->ClearRenderTargetView(rt.Get(), black); }
 
     CHECK(device.As(&vdev), "video device");
     CHECK(ctx.As(&vctx), "video context");
+    if (!input(dw, dh, DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
+    if (!duplicate()) { fail("desktop duplication " + hex(lastError)); return false; }
+    return true;
+  }
+
+  // Where the monitor's picture goes and what scales it into the frame, made
+  // for the picture as it comes: a mode change (a game going fullscreen in a
+  // mode of its own, an HDR desktop) can change its size or format mid-video.
+  bool input(UINT w, UINT h, DXGI_FORMAT format) {
+    desktop.Reset(); inView.Reset(); outView.Reset(); vproc.Reset(); venum.Reset();
+    D3D11_TEXTURE2D_DESC t{};
+    t.MipLevels = 1; t.ArraySize = 1; t.SampleDesc.Count = 1; t.Usage = D3D11_USAGE_DEFAULT;
+    t.Format = format;
+    t.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    t.Width = w; t.Height = h;
+    CHECK(device->CreateTexture2D(&t, nullptr, &desktop), "desktop texture");
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{};
     cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-    cd.InputWidth = dw; cd.InputHeight = dh;
+    cd.InputWidth = w; cd.InputHeight = h;
     cd.OutputWidth = width; cd.OutputHeight = height;
     cd.InputFrameRate = {60, 1}; cd.OutputFrameRate = {60, 1};
     cd.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
@@ -265,34 +286,57 @@ struct Screen {
     black.RGBA = {0, 0, 0, 1};
     vctx->VideoProcessorSetOutputBackgroundColor(vproc.Get(), FALSE, &black);
     vctx->VideoProcessorSetStreamAutoProcessingMode(vproc.Get(), 0, FALSE);
-    return duplicate();
+    return true;
   }
 
+  // The monitor duplicated (again): its place may have changed with the mode.
+  // An HDR or high-colour desktop comes in its own format (DuplicateOutput1),
+  // which the old call refuses outright.
   bool duplicate() {
     dup.Reset();
-    HRESULT hr = output->DuplicateOutput(device.Get(), &dup);
-    if (FAILED(hr)) { fail("desktop duplication " + hex(hr)); return false; }
+    DXGI_OUTPUT_DESC d;
+    if (SUCCEEDED(output->GetDesc(&d))) desk = d.DesktopCoordinates;
+    HRESULT hr = E_NOINTERFACE;
+    ComPtr<IDXGIOutput5> o5;
+    if (SUCCEEDED(output.As(&o5))) {
+      const DXGI_FORMAT formats[] = {DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
+      hr = o5->DuplicateOutput1(device.Get(), 0, ARRAYSIZE(formats), formats, &dup);
+    }
+    if (FAILED(hr)) hr = output->DuplicateOutput(device.Get(), &dup);
+    if (FAILED(hr)) { refused++; lastError = hr; dup.Reset(); return false; }
     return true;
   }
 
   // The newest picture of the monitor, when it changed.
   void grab() {
-    if (!dup && !duplicate()) return;
+    if (!dup) {
+      // lost (a mode change, UAC, a game going in or out of fullscreen): tried
+      // again a few times a second, the frames meanwhile repeat the last picture
+      const LONGLONG now = qpcNow();
+      if (now < retryAt) return;
+      retryAt = now + FREQ / 4;
+      if (!duplicate()) return;
+    }
     DXGI_OUTDUPL_FRAME_INFO info;
     ComPtr<IDXGIResource> res;
     HRESULT hr = dup->AcquireNextFrame(0, &info, &res);
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) return;
-    if (hr == DXGI_ERROR_ACCESS_LOST) { dup.Reset(); return; } // a mode change, UAC, fullscreen switch: again next time
-    if (FAILED(hr)) return;
+    // access lost, or anything else: a duplication that failed once keeps failing
+    if (FAILED(hr)) { lost++; lastError = hr; dup.Reset(); return; }
     ComPtr<ID3D11Texture2D> tex;
     if (info.LastPresentTime.QuadPart && SUCCEEDED(res.As(&tex))) {
       D3D11_TEXTURE2D_DESC d;
       tex->GetDesc(&d);
-      D3D11_TEXTURE2D_DESC mine;
-      desktop->GetDesc(&mine);
-      if (d.Width == mine.Width && d.Height == mine.Height && d.Format == mine.Format) {
+      D3D11_TEXTURE2D_DESC mine{};
+      if (desktop) desktop->GetDesc(&mine);
+      if (d.Width != mine.Width || d.Height != mine.Height || d.Format != mine.Format) {
+        reshaped++;
+        if (!input(d.Width, d.Height, d.Format)) desktop.Reset();
+      }
+      if (desktop) {
         ctx->CopyResource(desktop.Get(), tex.Get());
         fresh = true;
+        frames++;
       }
     }
     dup->ReleaseFrame();
@@ -300,10 +344,10 @@ struct Screen {
 
   // The game's window as it is now, scaled into the frame.
   void compose() {
-    if (!fresh) return;
+    if (!fresh || !desktop) return;
     fresh = false;
     RECT client;
-    if (!clientOnScreen(window, client)) return;
+    if (!clientOnScreen(window, client)) { hidden++; return; }
     const LONG dw = desk.right - desk.left, dh = desk.bottom - desk.top;
     RECT src{std::max(0L, client.left - desk.left), std::max(0L, client.top - desk.top), std::min(dw, client.right - desk.left), std::min(dh, client.bottom - desk.top)};
     if (src.right - src.left < 16 || src.bottom - src.top < 16) return;
@@ -860,7 +904,9 @@ int run() {
   }
   system.close();
   mic.close();
-  emit("{\"ev\":\"stopped\",\"seconds\":" + std::to_string(secs) + "}");
+  emit("{\"ev\":\"stopped\",\"seconds\":" + std::to_string(secs) + ",\"frames\":" + std::to_string(screen.frames) + ",\"lost\":" + std::to_string(screen.lost) +
+       ",\"refused\":" + std::to_string(screen.refused) + ",\"reshaped\":" + std::to_string(screen.reshaped) + ",\"hidden\":" + std::to_string(screen.hidden) +
+       ",\"error\":\"" + (screen.lastError == S_OK ? std::string() : hex(screen.lastError)) + "\"}");
   if (timer) CloseHandle(timer);
   return 0;
 }

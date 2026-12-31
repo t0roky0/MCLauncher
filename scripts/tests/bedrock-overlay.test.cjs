@@ -17,7 +17,7 @@ stub('paths', { appDir: scratch, asset: (...p) => path.join(root, 'assets', ...p
 stub('log', { info() {}, warn() {} });
 const cos = require(path.join(root, 'src/main/bedrock-cosmetics.js'))._test;
 
-const INSTALL = 'C:\\XboxGames\\Minecraft for Windows\\Content';
+const INSTALL = process.env.MCL_BEDROCK_TEST_INSTALL || 'C:\\XboxGames\\Minecraft for Windows\\Content';
 const game = fs.existsSync(path.join(INSTALL, 'data', 'resource_packs', 'vanilla', 'contents.json'));
 const catalogue = new Map(JSON.parse(fs.readFileSync(path.join(root, 'assets/cosmetics/index.json'), 'utf8')).map((it) => [it.id, it]));
 

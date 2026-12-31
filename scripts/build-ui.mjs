@@ -22,9 +22,26 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 for (const f of ['index.html', 'console.html', 'overlay.html']) cpSync(join(src, f), join(out, f));
 
+// The main window: an ES module whose pages come as pieces of their own
+// (main.js imports them when opened), the rest of its code shared between them.
+const appOptions = {
+  entryPoints: { app: join(src, 'js', 'main.js') },
+  bundle: true,
+  splitting: true,
+  outdir: out,
+  format: 'esm',
+  chunkNames: 'chunks/[name]-[hash]',
+  target: ['chrome140'],
+  minify: prod,
+  sourcemap: prod ? false : 'linked',
+  legalComments: 'none',
+  external: ['mcl://*'],
+  logLevel: 'info',
+  define: { 'process.env.NODE_ENV': prod ? '"production"' : '"development"' },
+};
+
 const options = {
   entryPoints: {
-    app: join(src, 'js', 'main.js'),
     console: join(src, 'js', 'console.js'),
     overlay: join(src, 'js', 'overlay.js'),
     'app-style': join(src, 'css', 'app.css'),
@@ -44,9 +61,8 @@ const options = {
 };
 
 if (watch) {
-  const ctx = await esbuild.context(options);
-  await ctx.watch();
+  for (const o of [appOptions, options]) await (await esbuild.context(o)).watch();
   console.log('[build-ui] watching…');
 } else {
-  await esbuild.build(options);
+  await Promise.all([esbuild.build(appOptions), esbuild.build(options)]);
 }

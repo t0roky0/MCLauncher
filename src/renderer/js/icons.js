@@ -62,6 +62,62 @@ const ICONS = {
     '#.......#',
     '#########',
   ],
+  // the avatar editor's rail: on the head (a top hat), on the back (a backpack), a pet (a cat's head), looks (a shirt), a random mix (a die)
+  hat: [
+    '.........',
+    '..#####..',
+    '..#####..',
+    '..#####..',
+    '..#####..',
+    '..+++++..',
+    '#########',
+    '#########',
+    '.........',
+  ],
+  backpack: [
+    '...###...',
+    '..#...#..',
+    '.#######.',
+    '.#######.',
+    '.#+++++#.',
+    '.#++#++#.',
+    '.#+++++#.',
+    '.#######.',
+    '.........',
+  ],
+  paw: [
+    '#.......#',
+    '##.....##',
+    '###...###',
+    '#########',
+    '#########',
+    '##+###+##',
+    '#########',
+    '.#######.',
+    '..#####..',
+  ],
+  shirt: [
+    '.###.###.',
+    '#########',
+    '#########',
+    '##.###.##',
+    '..#####..',
+    '..#####..',
+    '..#####..',
+    '..#####..',
+    '.........',
+  ],
+  dice: [
+    '.#######.',
+    '#########',
+    '##.###.##',
+    '#########',
+    '####.####',
+    '#########',
+    '##.###.##',
+    '#########',
+    '.#######.',
+  ],
   hanger: [
     '....##...',
     '...#..#..',
@@ -368,9 +424,9 @@ const ICONS = {
     '#...#...#',
     '#...###.#',
     '#.......#',
+    '#.......#',
     '.#.....#.',
     '..#####..',
-    '.........',
   ],
   signal: [
     '.......##',
@@ -774,7 +830,41 @@ const GRASS = {
 };
 // the shop's coin: the user's own (assets/images/coin.png, scripts/shop/coin.py)
 const COIN = { O: '#744500', P: '#533000', W: '#ffe7bf', A: '#ffcd76', S: '#ffc357', B: '#ffbf4c', D: '#ffad19', E: '#fca11b', C: '#ffa000' };
+const PUMPKIN = { K: '#2a1205', O: '#f07a1a', L: '#ffa543', D: '#b34f0b', G: '#4f8a2b', Y: '#ffe066' };
+const MOON = { W: '#f3f0dc', L: '#dcd6bb', D: '#bcb492' };
 const SPRITES = {
+  // the event's window: the game's moon, square, a few craters
+  moon: {
+    colors: MOON,
+    rows: [
+      'WWWWWWWW',
+      'WWLWWWWW',
+      'WLLWWDWW',
+      'WWWWWWWW',
+      'WWWWLWWW',
+      'WDWWLLWW',
+      'WWWWWWWW',
+      'WWWWWWDW',
+    ],
+  },
+  // Halloween's window: a jack-o'-lantern lit from inside
+  pumpkin: {
+    colors: PUMPKIN,
+    rows: [
+      '......GG.....',
+      '.....GG......',
+      '..KKKKKKKKK..',
+      '.KOLOOOOOLOK.',
+      'KOLOOOOOOOLOK',
+      'KOLYYOOOYYLDK',
+      'KOLOYOOOYOLDK',
+      'KOLOOOYOOOLDK',
+      'KOLYOYYYOYLDK',
+      'KOLOYYOYYOLDK',
+      '.KDOOOOOOODK.',
+      '..KKKKKKKKK..',
+    ],
+  },
   coin: {
     colors: COIN,
     rows: [
@@ -895,6 +985,7 @@ function fillPath(svg, d, fill, opacity) {
 // icon('gear') → <svg> at 2x; icon('winClose') → 1x; icon('creative') → the
 // colour sprite.
 export function icon(name, { scale, cls } = {}) {
+  if(['creative','survival','hardcore','hardcore-dead'].includes(name)){const img=document.createElement('img');img.src='mcl://app/assets/images/world-modes/'+name+'.png';img.alt='';img.className='px-icon world-mode-icon'+(cls?' '+cls:'');img.width=img.height=12*(scale||2);img.style.imageRendering='pixelated';return img;}
   if (!ICONS[name] && !SPRITES[name]) name = 'info';
   const { w, h, paths } = pathsFor(name);
   const svg = pixelSvg(w, h, scale || (SCALE_ONE.has(name) ? 1 : 2), cls);

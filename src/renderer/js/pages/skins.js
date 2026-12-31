@@ -1,13 +1,26 @@
-// Skins: live 3D model, the local library, the account's capes.
+// Skins, as an avatar editor: the figure on the left with what it has on
+// (skin, cape, a thing on the head, on the back, a pet — a slot each, a click
+// on one opens it, its × takes it off), on the right a rail of what can be
+// changed and its pane: the skin library, capes, each cosmetic slot (one's
+// own things, then what can be had — pointing at anything tries it on), looks
+// (a skin, a cape and things saved together, on with one click), Bedrock.
+// A die puts on a random mix of one's own things. (The event has its own
+// window, from the lobby.)
 import { h, swap, bag } from '../dom.js';
-import { t } from '../i18n.js';
+import { t, getLang } from '../i18n.js';
 import { icon, blockUrl } from '../icons.js';
 import { bedrockMismatch, mismatchText, switchBedrockAccount } from '../bedrock-account.js';
 import { api, onEvent, store, remote, dayAgo } from '../core.js';
 import { button, iconButton, input, segmented, toggle, field, toast, spinner, showMenu, modal, confirmDialog, emptyState, dropdown } from '../ui.js';
-import { SkinStage, skinThumbnail, capeFront, detectModel, STEVE } from '../skin3d.js';
+import { SkinStage, skinThumbnail, capeFront, detectModel, skinFace, STEVE } from '../skin3d.js';
 import { currentAppearance } from '../appearance.js';
-import { cosmeticsSection } from '../cosmetics-panel.js';
+import { cosmeticsController, showEventWindow, SLOTS } from '../cosmetics-panel.js';
+
+const iconUrl = (id) => `mcl://app/assets/cosmetics/${id}/icon.png`;
+// the rail: what can be changed (Bedrock only when it's on this PC)
+const TABS = ['skins', 'capes', 'head', 'back', 'pet', 'looks', 'bedrock'];
+// the rail's icons (the launcher's own kind: one colour), an empty slot's on the figure too
+const TAB_ICON = { skins: 'hanger', capes: 'cape', head: 'hat', back: 'backpack', pet: 'paw', looks: 'shirt', bedrock: 'block' };
 
 export function mount(root, params, { go }) {
   const life = bag();
@@ -35,9 +48,16 @@ export function mount(root, params, { go }) {
   // ---- stage --------------------------------------------------------------------
   const canvas = h('canvas');
   const stageName = h('div.stage-name');
-  const stageTop = h('div.stage-top', stageName, h('div', { style: { flex: '1' } }));
+  const shuffleBtn = iconButton('dice', { cls: 'btn-sm av-stage-btn' });
+  shuffleBtn.setAttribute('data-tip', t('av.shuffle'));
+  shuffleBtn.addEventListener('click', () => shuffle());
+  const saveLookBtn = iconButton('shirt', { cls: 'btn-sm av-stage-btn' });
+  saveLookBtn.setAttribute('data-tip', t('av.saveLook'));
+  saveLookBtn.addEventListener('click', () => saveLook());
+  const stageTop = h('div.stage-top', stageName, h('div', { style: { flex: '1' } }), shuffleBtn, saveLookBtn);
   const stageLoading = h('div.stage-loading', spinner('lg'));
-  const stageEl = h('div.stage', canvas, stageTop, stageLoading, h('div.stage-hint', t('skins.dragHint')));
+  const loadout = h('div.av-loadout');
+  const stageEl = h('div.stage', canvas, stageTop, loadout, stageLoading, h('div.stage-hint', t('skins.dragHint')));
   // drawn every frame of the monitor: at 60 a second the walking figure stuttered on a 144/165 Hz screen
   const stage = new SkinStage(canvas, { width: 320, height: 420, fps: 0 });
   life.add(() => stage.dispose());
@@ -114,15 +134,8 @@ export function mount(root, params, { go }) {
   const officialCapeStrip = h('div.cape-strip');
   const importInput = input({ placeholder: t('skins.importPlaceholder'), maxLength: 16, onEnter: () => doImport() });
   const importBtn = button(t('skins.importGo'), { icon: 'search', onClick: () => doImport() });
-  const toolbar = h(
-    'div.skins-toolbar',
-    h('div.section-title', { style: { margin: 0 } }, icon('hanger'), t('skins.library')),
-    h('div.grow'),
-    h('div.import-row', h('div', { style: { width: '170px' } }, importInput), importBtn),
-    button(t('skins.add'), { variant: 'primary', icon: 'plus', onClick: () => addFromFile() }),
-  );
   const capeHint = h('div.hint.cape-hint');
-  const capesSection = h('div', h('div.section-title', icon('cape'), t('skins.capes')), capeStrip, capeHint, isMsa ? h('div', h('div.section-title', t('skins.microsoftCapes')), officialCapeStrip) : null);
+  const capesSection = h('div.av-capes', usesLibrary ? capeStrip : null, usesLibrary ? capeHint : null, isMsa ? h('div', h('div.section-title', t('skins.microsoftCapes')), officialCapeStrip) : null);
   const bedrockSection = h('div.bedrock-skin');
   const needsLogin = account && account.type === 'msa' && account.needsLogin;
   const guestNote = needsLogin
@@ -130,16 +143,306 @@ export function mount(root, params, { go }) {
     : !isMsa
       ? h('div.note', icon('info'), account && account.type === 'xbox' ? t('skins.xboxNote', { name: account.name }) : t('skins.guestNote'))
       : null;
-  const cosmetics = cosmeticsSection(stage, { focusEvent: !!(params && params.focus === 'event') });
-  life.add(cosmetics.dispose);
-  const main = h('div.skins-main', toolbar, h('div.note', t('skins.launcherNote')), guestNote, grid, cosmetics.el, capesSection, bedrockSection);
+  const cos = cosmeticsController(stage, { go, openEvent: () => showEventWindow(go) });
+  life.add(cos.dispose);
   const dropZone = h('div.drop-zone', t('skins.dropHint'));
 
+  // the rail and its pane; a slot's search box is one for them all (it keeps its focus while the grid changes)
+  let tab = 'skins';
+  // (an older way to the event: here with focus "event")
+  if (params && params.focus === 'event') setTimeout(() => showEventWindow(go), 300);
+  let query = '';
+  const rail = h('nav.av-rail', { role: 'tablist' });
+  const paneTitle = h('div.av-pane-title');
+  const paneTools = h('div.av-pane-tools');
+  const paneBody = h('div.av-pane-body');
+  const editor = h('div.av-editor', rail, h('section.av-pane', h('div.av-pane-head', paneTitle, h('div.grow'), paneTools), paneBody));
+  const cosSearch = h('input.input.av-search', { type: 'search', placeholder: t('av.searchPh'), spellcheck: false });
+  cosSearch.addEventListener('input', () => {
+    query = cosSearch.value.trim().toLocaleLowerCase();
+    renderPane();
+  });
+  const addCapeBtn = button(t('skins.capeAdd'), { icon: 'plus', cls: 'btn-sm', onClick: () => addCapeFromFile() });
+  const newLookBtn = button(t('av.saveLook'), { icon: 'plus', variant: 'primary', cls: 'btn-sm', onClick: () => saveLook() });
+
   root.append(
-    h('div.page-head', button(t('nav.back'), { icon: 'back', variant: 'ghost', onClick: () => go('home') }), h('div.page-title', t('skins.title')), h('div.grow')),
-    h('div.page-body', stageCard, main),
+    h('div.page-head', button(t('nav.back'), { icon: 'back', variant: 'ghost', onClick: () => go('home') }), h('div.page-title', t('skins.title')), h('div.grow'),
+      button(t('av.getMore'), { icon: 'shop', cls: 'btn-sm', onClick: () => go('shop') })),
+    h('div.page-body', stageCard, editor),
     dropZone,
   );
+
+  const shown = (k) => (k === 'bedrock' ? !!(state.bedrock && state.bedrock.installed) : true);
+  function count(k) {
+    if (k === 'skins') return state.skins.length;
+    if (k === 'capes') return state.capes.length + state.officialCapes.length;
+    if (SLOTS.includes(k)) return cos.items().filter((i) => i.slot === k && i.owned).length;
+    if (k === 'looks') return looks().length;
+    return 0;
+  }
+  function renderRail() {
+    if (!shown(tab)) tab = 'skins';
+    swap(rail, TABS.filter(shown).map((k) => {
+      const n = count(k);
+      return h('button.av-tab', { type: 'button', role: 'tab', class: k === tab ? 'active' : '', 'aria-selected': k === tab ? 'true' : 'false', onclick: () => select(k) },
+        h('span.av-tab-art', tabArt(k)),
+        h('span', t(`av.tab.${k}`)),
+        n ? h('span.av-tab-n', String(n)) : null);
+    }));
+  }
+  const tabArt = (k) => icon(TAB_ICON[k]);
+  function select(k) {
+    if (tab === k) return;
+    tab = k;
+    // a word typed for hats isn't one for pets
+    query = '';
+    cosSearch.value = '';
+    renderRail();
+    renderPane();
+    renderLoadout();
+    paneBody.scrollTop = 0;
+  }
+  function renderPane() {
+    paneTitle.replaceChildren(t(`av.title.${tab}`));
+    if (tab === 'skins') {
+      swap(paneTools, h('div.import-row', h('div', { style: { width: '170px' } }, importInput), importBtn), button(t('skins.add'), { variant: 'primary', icon: 'plus', cls: 'btn-sm', onClick: () => addFromFile() }));
+      swap(paneBody, h('div.note', t('skins.launcherNote')), guestNote, grid);
+    } else if (tab === 'capes') {
+      swap(paneTools, usesLibrary ? addCapeBtn : null);
+      swap(paneBody, capesSection);
+    } else if (SLOTS.includes(tab)) {
+      if (!cosSearch.parentNode || paneTools.firstChild !== cosSearch.parentNode) swap(paneTools, h('div.av-search-wrap', icon('search'), cosSearch));
+      swap(paneBody, cos.slotGrid(tab, query));
+    } else if (tab === 'looks') {
+      swap(paneTools, newLookBtn);
+      swap(paneBody, looksView());
+    } else if (tab === 'bedrock') {
+      swap(paneTools);
+      swap(paneBody, bedrockSection);
+    }
+  }
+  life.add(cos.onChange(() => {
+    renderRail();
+    renderLoadout();
+    if (SLOTS.includes(tab) || tab === 'looks') renderPane();
+  }));
+
+  // ---- what's on: a slot each down the figure's side --------------------------------------------
+  let face = { url: '', img: '' }; // the worn skin's face, made once per skin
+  let capePic = { url: '', img: '' }; // and the cape's front (redrawn, the slot would blink empty)
+  function wornSkin() {
+    const s = state.skins.find((x) => worn(x));
+    return s ? { url: s.url, model: s.model, name: s.name } : { url: state.currentUrl || STEVE, model: state.currentModel, name: account ? account.name : 'Steve' };
+  }
+  const ghost = (key) => icon(TAB_ICON[key], { cls: 'ghost' });
+  function renderLoadout() {
+    const skin = wornSkin();
+    if (face.url !== skin.url) {
+      face = { url: skin.url, img: '' };
+      skinFace(skin.url, 64).then((d) => { if (face.url === skin.url) { face.img = d; renderLoadout(); } }).catch(() => {});
+    }
+    const slot = (key, picture, tip, clear) => h('button.av-lo', {
+      type: 'button', class: [key, tab === key ? 'on' : '', picture ? '' : 'empty'].join(' '), 'data-tip': tip, onclick: () => select(key),
+    }, picture || ghost(key), clear ? h('span.av-lo-x', { role: 'button', 'aria-label': t('cos.takeOff'), onclick: (e) => { e.stopPropagation(); clear(); } }, icon('x', { scale: 1 })) : null);
+    const libCape = state.capes.find((c) => c.worn);
+    const msCape = state.officialCapes.find((c) => c.active);
+    if (capePic.url !== state.capeUrl) {
+      const url = state.capeUrl;
+      capePic = { url, img: '' };
+      if (url) capeFront(url, 4).then((d) => { if (capePic.url === url) { capePic.img = d; renderLoadout(); } }).catch(() => {});
+    }
+    const capeImg = capePic.img ? h('img', { src: capePic.img, alt: '' }) : null;
+    const w = cos.worn();
+    const cosSlot = (k) => {
+      const it = w[k] && cos.items().find((i) => i.id === w[k]);
+      return slot(k, it ? h('img', { src: iconUrl(it.id), alt: '' }) : null, it ? `${t(`av.tab.${k}`)}: ${getLang() === 'en' ? it.nameEn || it.name : it.name}` : t(`av.tab.${k}`),
+        it ? () => cos.wear(k, '').catch((e) => toast(e.message, { kind: 'error' })) : null);
+    };
+    swap(loadout,
+      slot('skins', face.img ? h('img', { src: face.img, alt: '' }) : null, `${t('av.tab.skins')}: ${skin.name}`, null),
+      slot('capes', capeImg, state.capeUrl ? `${t('av.tab.capes')}: ${(libCape && libCape.name) || (msCape && msCape.alias) || ''}` : t('av.tab.capes'),
+        state.capeUrl ? () => (libCape ? wearLibraryCape(null) : msCape ? setCape(null) : null) : null),
+      SLOTS.map(cosSlot));
+  }
+
+  // ---- looks: a skin, a cape and the things worn, saved together ------------------------------------
+  const looks = () => ((store.get('config') || {}).outfits || []);
+  async function saveLooks(list) {
+    store.set({ config: await api('config:set', { outfits: list }) });
+    renderRail();
+    if (tab === 'looks') renderPane();
+  }
+  function currentLook() {
+    const s = state.skins.find((x) => worn(x));
+    const libCape = state.capes.find((c) => c.worn);
+    const msCape = state.officialCapes.find((c) => c.active);
+    const w = cos.worn();
+    return { skin: s ? s.id : '', cape: libCape ? libCape.id : msCape ? `ms:${msCape.id}` : '', cosmetics: Object.fromEntries(SLOTS.map((k) => [k, w[k] || ''])) };
+  }
+  const sameLook = (a, b) => a.skin === b.skin && a.cape === b.cape && SLOTS.every((k) => (a.cosmetics[k] || '') === (b.cosmetics[k] || ''));
+  function askName(title, value) {
+    return new Promise((resolve) => {
+      const inp = input({ value, maxLength: 32, onEnter: () => done(true) });
+      const dlg = modal({ title, body: inp, onClose: () => resolve(null), buttons: [{ label: t('common.cancel'), value: false }, { label: t('common.save'), variant: 'primary', onClick: () => done(true) }] });
+      function done() {
+        const v = inp.value.trim();
+        resolve(v || null);
+        dlg.close(true);
+      }
+      setTimeout(() => inp.select(), 30);
+    });
+  }
+  async function saveLook() {
+    const list = looks();
+    const now = currentLook();
+    const same = list.find((o) => sameLook(o, now));
+    if (same) {
+      toast(t('av.lookExists', { name: same.name }), { kind: 'info', icon: 'shirt' });
+      select('looks');
+      return;
+    }
+    if (list.length >= 24) {
+      toast(t('av.looksFull'), { kind: 'warn' });
+      return;
+    }
+    const name = await askName(t('av.saveLook'), t('av.lookN', { n: list.length + 1 }));
+    if (!name) return;
+    try {
+      await saveLooks([{ id: `look_${Date.now().toString(36)}`, name, account: account ? account.id : '', at: Date.now(), ...now }, ...list]);
+      toast(t('av.lookSaved', { name }), { kind: 'ok', icon: 'shirt' });
+      select('looks');
+    } catch (e) {
+      toast(e.message, { kind: 'error' });
+    }
+  }
+  const lookSkin = (o) => {
+    const s = state.skins.find((x) => x.id === o.skin);
+    return s ? { url: s.url, model: s.model } : { url: state.currentUrl || STEVE, model: state.currentModel };
+  };
+  function lookCapeUrl(o) {
+    if (!o.cape) return '';
+    if (o.cape.startsWith('ms:')) {
+      const c = state.officialCapes.find((x) => `ms:${x.id}` === o.cape);
+      return c ? remote(c.url) : '';
+    }
+    const c = state.capes.find((x) => x.id === o.cape);
+    return c ? c.url : '';
+  }
+  // pointing at a look tries all of it on; away, back to what's on
+  let lookTimer = 0;
+  function restoreStage() {
+    const lib = state.previewId && state.skins.find((x) => x.id === state.previewId);
+    const d = state.previewData;
+    const url = d ? d.dataUrl : lib ? lib.url : state.currentUrl || STEVE;
+    const model = d ? d.model : lib ? lib.model : state.currentModel;
+    stage.setSkin(url, model).then(() => stage.setCape(state.capeUrl)).catch(() => {});
+    cos.restore();
+  }
+  function previewLook(o) {
+    clearTimeout(lookTimer);
+    lookTimer = setTimeout(async () => {
+      const sk = lookSkin(o);
+      try {
+        await stage.setSkin(sk.url, sk.model);
+        await stage.setCape(lookCapeUrl(o));
+        await stage.setCosmetics(SLOTS.map((k) => o.cosmetics[k]).filter((id) => id && cos.owned(id)));
+      } catch { /* the next one shows */ }
+    }, 120);
+  }
+  function unpreviewLook() {
+    clearTimeout(lookTimer);
+    lookTimer = setTimeout(restoreStage, 160);
+  }
+  life.add(() => clearTimeout(lookTimer));
+  async function wearLook(o) {
+    if (state.busy) return;
+    clearTimeout(lookTimer);
+    try {
+      const s = state.skins.find((x) => x.id === o.skin);
+      if (s && !worn(s)) await apply(s, { quiet: true });
+      if (s) preview(state.skins.find((x) => x.id === s.id) || s);
+      if (o.cape.startsWith('ms:')) {
+        const c = state.officialCapes.find((x) => `ms:${x.id}` === o.cape);
+        if (c && !c.active) await setCape(c, { quiet: true });
+      } else if (o.cape) {
+        const c = state.capes.find((x) => x.id === o.cape);
+        if (c && !c.worn) await wearLibraryCape(c, { quiet: true });
+      } else if (state.capes.some((x) => x.worn)) await wearLibraryCape(null, { quiet: true });
+      else if (isMsa && state.officialCapes.some((x) => x.active)) await setCape(null, { quiet: true });
+      await cos.wearMany(o.cosmetics);
+      const missing = SLOTS.some((k) => o.cosmetics[k] && !cos.owned(o.cosmetics[k])) || (o.skin && !s);
+      toast(missing ? t('av.lookPartly', { name: o.name }) : t('av.lookOn', { name: o.name }), { kind: missing ? 'warn' : 'ok', icon: 'shirt' });
+    } catch (e) {
+      toast(e.message, { kind: 'error' });
+    }
+    renderLoadout();
+    if (tab === 'looks') renderPane();
+  }
+  function lookMenu(anchor, o, x, y) {
+    showMenu(anchor, [
+      { label: t('cos.wear'), icon: 'check', onClick: () => wearLook(o) },
+      { label: t('av.lookRename'), icon: 'edit', onClick: async () => {
+        const name = await askName(t('av.lookRename'), o.name);
+        if (name) await saveLooks(looks().map((x) => (x.id === o.id ? { ...x, name } : x)));
+      } },
+      { label: t('av.lookUpdate'), icon: 'refresh', onClick: () => saveLooks(looks().map((x) => (x.id === o.id ? { ...x, ...currentLook(), at: Date.now() } : x))) },
+      { separator: true },
+      { label: t('common.delete'), icon: 'trash', danger: true, onClick: () => saveLooks(looks().filter((x) => x.id !== o.id)) },
+    ], typeof x === 'number' ? { x, y } : {});
+  }
+  function looksView() {
+    const now = currentLook();
+    const cards = looks().map((o) => {
+      const sk = lookSkin(o);
+      const img = h('img.av-look-thumb.loading', { alt: '' });
+      skinThumbnail(sk.url, sk.model, lookCapeUrl(o)).then((d) => { img.src = d; img.classList.remove('loading'); }).catch(() => {});
+      const on = sameLook(o, now);
+      const menuBtn = iconButton('dots', { cls: 'btn-sm sc-menu', variant: 'ghost' });
+      menuBtn.addEventListener('click', (e) => { e.stopPropagation(); lookMenu(menuBtn, o); });
+      const card = h('div.av-look', { class: on ? 'on' : '', tabindex: '0' },
+        on ? h('span.chip.acc.sc-badge', t('cos.worn')) : null,
+        menuBtn,
+        img,
+        h('div.av-look-icons', SLOTS.map((k) => (o.cosmetics[k] ? h('img', { src: iconUrl(o.cosmetics[k]), alt: '', class: cos.owned(o.cosmetics[k]) ? '' : 'gone' }) : null))),
+        h('div.av-look-name', { title: o.name }, o.name));
+      card.addEventListener('click', () => !on && wearLook(o));
+      card.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !on) wearLook(o); });
+      card.addEventListener('contextmenu', (e) => { e.preventDefault(); lookMenu(null, o, e.clientX, e.clientY); });
+      card.addEventListener('mouseenter', () => previewLook(o));
+      card.addEventListener('mouseleave', unpreviewLook);
+      return card;
+    });
+    const add = h('button.av-look.av-look-new', { type: 'button', onclick: () => saveLook() }, icon('plus', { scale: 3 }), h('span', t('av.saveLook')));
+    return h('div.av-looks-pane',
+      h('div.av-hint', icon('shirt'), t('av.looksHint')),
+      h('div.av-looks', add, cards));
+  }
+
+  // ---- a die: a random mix of one's own things ---------------------------------------------------------
+  async function shuffle() {
+    const mine = cos.items().filter((i) => i.owned);
+    if (!mine.length) {
+      toast(t('av.shuffleEmpty'), { kind: 'info', icon: 'sparkle', action: { label: t('nav.shop'), onClick: () => go('shop') } });
+      return;
+    }
+    const w = cos.worn();
+    const want = {};
+    for (const k of SLOTS) {
+      const pool = mine.filter((i) => i.slot === k).map((i) => i.id);
+      if (!pool.length) continue;
+      // something else than now — now and then nothing in the slot
+      const options = [...pool, ...(Math.random() < 0.25 ? [''] : [])].filter((id) => id !== (w[k] || '') || pool.length === 1);
+      want[k] = options[Math.floor(Math.random() * options.length)] ?? '';
+    }
+    shuffleBtn.disabled = true;
+    try {
+      await cos.wearMany(want);
+      toast(t('av.shuffled'), { kind: 'ok', icon: 'sparkle', action: { label: t('av.saveLook'), onClick: () => saveLook() } });
+    } catch (e) {
+      toast(e.message, { kind: 'error' });
+    }
+    shuffleBtn.disabled = false;
+  }
 
   // ---- library ---------------------------------------------------------------------------
   function renderGrid() {
@@ -178,6 +481,8 @@ export function mount(root, params, { go }) {
     } else {
       swap(grid, cards, add);
     }
+    renderRail();
+    renderLoadout();
   }
 
   function cardMenu(anchor, s, x, y) {
@@ -201,7 +506,7 @@ export function mount(root, params, { go }) {
     showOnStage(s.url, s.model, s.name);
   }
 
-  async function apply(s) {
+  async function apply(s, { quiet = false } = {}) {
     if (state.busy) return;
     if (s.valid === false) { toast(s.error, { kind: 'error' }); return; }
     state.busy = true;
@@ -209,7 +514,7 @@ export function mount(root, params, { go }) {
     try {
       const r = await api('skins:apply', s.id, state.target);
       const later = r.bedrock && r.bedrock.reason === 'running';
-      toast(`${r.uploaded ? t('toast.skinApplied', { name: s.name }) : t('toast.skinLocal', { name: s.name })}${later ? ` ${t('skins.bedrockAfterExit')}` : ''}`, { kind: 'ok', icon: 'hanger' });
+      if (!quiet || later) toast(`${r.uploaded ? t('toast.skinApplied', { name: s.name }) : t('toast.skinLocal', { name: s.name })}${later ? ` ${t('skins.bedrockAfterExit')}` : ''}`, { kind: 'ok', icon: 'hanger' });
       if (r.bedrock && r.bedrock.pickOnce) toast(t('skins.bedrockPickOnce'), { kind: 'warn', timeout: 14000 });
       // the account now remembers this skin
       store.set({ config: await api('config:get') });
@@ -351,6 +656,7 @@ export function mount(root, params, { go }) {
     const b = state.bedrock;
     if (!b || !b.installed) {
       swap(bedrockSection);
+      renderRail();
       return;
     }
     const skin = state.skins.find((x) => x.id === b.skin);
@@ -387,10 +693,13 @@ export function mount(root, params, { go }) {
     }
     rows.push(h('div.row', button(t('skins.bedrockFolder'), { icon: 'folder', cls: 'btn-sm', onClick: () => api('bedrock:openFolder') })));
     swap(bedrockSection, h('div.section-title', h('img.section-block', { src: blockUrl('bedrock'), alt: '' }), `Bedrock ${b.version}`), h('div.card.bs-card', rows));
+    renderRail();
   }
 
   // ---- capes ------------------------------------------------------------------------------------
   async function renderCapes() {
+    renderLoadout();
+    renderRail();
     if (usesLibrary) renderLibraryCapes();
     if (!isMsa) {
       swap(officialCapeStrip, h('div.muted', t('skins.capesGuest')));
@@ -422,7 +731,7 @@ export function mount(root, params, { go }) {
   }
 
   let capeAsk = 0; // the last click's: only its answer is shown
-  async function setCape(c) {
+  async function setCape(c, { quiet = false } = {}) {
     const ask = ++capeAsk;
     const already = c ? c.active : !state.officialCapes.some((x) => x.active);
     if (already && !state.capes.some(x=>x.worn)) return;
@@ -438,7 +747,7 @@ export function mount(root, params, { go }) {
       renderCapes();
       store.set({ config: await api('config:get') });
       window.dispatchEvent(new Event('mcl:skin-changed'));
-      toast(c ? t('toast.capeApplied', { name: c.alias }) : t('toast.capeRemoved'), { kind: 'ok', icon: 'cape' });
+      if (!quiet) toast(c ? t('toast.capeApplied', { name: c.alias }) : t('toast.capeRemoved'), { kind: 'ok', icon: 'cape' });
     } catch (e) {
       if (ask !== capeAsk) return;
       state.officialCapes = prev;
@@ -478,6 +787,8 @@ export function mount(root, params, { go }) {
     add.addEventListener('click', () => addCapeFromFile());
     swap(capeStrip, none, add, cards);
     capeHint.textContent = t('skins.capesHint');
+    renderLoadout();
+    renderRail();
   }
 
   async function addCapeFromFile() {
@@ -582,6 +893,9 @@ export function mount(root, params, { go }) {
     else await showCurrent();
   }
   stageLoading.style.display = '';
+  renderRail();
+  renderPane();
+  renderLoadout();
   init();
 
   // ---- drag & drop ------------------------------------------------------------------------------

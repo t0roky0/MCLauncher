@@ -22,6 +22,13 @@ const SPEAK_LEVEL = 14; // a friend counts as speaking above this (0..100)
 const CALL_TIMEOUT_MS = 20000;
 const DEFAULTS = { channel: 'nearby', range: 32, noise: 'rnnoise', mode: 'vad', input: '', output: '', threshold: 18, ptt: [86], pttName: 'V', micOff: false, deaf: false, volumes: {} };
 
+// while a voice note is being recorded the calls hear nothing from us
+const micHolds = new Set();
+export function holdMic(owner, held) {
+  if (held) micHolds.add(owner);
+  else micHolds.delete(owner);
+}
+
 function createVoiceSession(channel) {
 const listeners = new Set();
 const peers = new Map(); // party member id → peer
@@ -257,11 +264,12 @@ function step() {
   const now = performance.now();
   level = measure(analyser);
   if (level >= v.threshold) lastLoud = now;
-  const want = !v.micOff && !v.deaf && (v.mode === 'open' || (v.mode === 'ptt' && pttDown) || (v.mode === 'vad' && now - lastLoud < HANG_MS));
+  const want = !micHolds.size && !v.micOff && !v.deaf && (v.mode === 'open' || (v.mode === 'ptt' && pttDown) || (v.mode === 'vad' && now - lastLoud < HANG_MS));
   if (want !== open) {
     open = want;
     gate.gain.setTargetAtTime(open ? 1 : 0, ctx.currentTime, 0.012);
   }
+  if (micHolds.size) lastLoud = -Infinity; // don't open on the tail of the note
   if (open && level >= Math.max(SPEAK_LEVEL, v.threshold)) lastSpeech = now;
   speaking = open && !v.micOff && !v.deaf && now - lastSpeech < 200;
   // anyone in voice still without a direct call after a few seconds hears us
@@ -736,7 +744,6 @@ export function initVoice() {
   // the in-game menu: how the mic opens, lobby voice in or out
   onEvent('voice:command', (c) => {
     if (c?.mode) setMode(c.mode).catch(() => {});
-    if (c?.join) partySession.join().catch((e) => toast(e.message, { kind: 'error' }));
     if (c?.leave) partySession.leave();
   });
 }

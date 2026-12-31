@@ -13,20 +13,9 @@ const config = require('./config');
 const { textureUrl } = require('./texture-size');
 const log = require('./log');
 
-// Separate public relays: EMQX's worldwide cluster, its Chinese cluster (a
-// different network path — reachable where the first one is filtered) and
-// HiveMQ. Each is tried by its URLs in order; a party uses every one it gets.
-// Every way in is tried at once (WebSocket, TLS, plain TCP); the first to
-// answer is kept.
-const RELAY_GROUPS = [
-  // ours first (relay-server.js), the public ones behind it
-  require('./relay-server').MQTT_URLS,
-  ['wss://broker.emqx.io:8084/mqtt', 'ws://broker.emqx.io:8083/mqtt', 'mqtts://broker.emqx.io:8883', 'mqtt://broker.emqx.io:1883'],
-  ['wss://broker-cn.emqx.io:8084/mqtt', 'ws://broker-cn.emqx.io:8083/mqtt', 'mqtts://broker-cn.emqx.io:8883', 'mqtt://broker-cn.emqx.io:1883'],
-  ['wss://broker.hivemq.com:8884/mqtt', 'ws://broker.hivemq.com:8000/mqtt', 'mqtts://broker.hivemq.com:8883', 'mqtt://broker.hivemq.com:1883'],
-  ['wss://test.mosquitto.org:8081/mqtt', 'mqtts://test.mosquitto.org:8886', 'mqtt://test.mosquitto.org:1883'],
-  ['wss://public:public@public.cloud.shiftr.io', 'mqtts://public:public@public.cloud.shiftr.io:8883'],
-];
+// Keep one connection per broker. Its WebSocket and TLS endpoints race;
+// the leader forwards messages between brokers reached by different peers.
+const RELAY_GROUPS = require('./relay-server').RELAY_GROUPS;
 const RELAY_TIMEOUT_MS = 20000;
 const SEEN_KEEP = 4000;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -34,7 +23,11 @@ const HEARTBEAT_MS = 8000;
 const GONE_MS = 26000;
 const CHAT_KEEP = 120;
 const CAPACITY = 5;
-const STICKER = /^[a-z0-9_]{1,24}$/;
+const { cleanSticker } = require('./sticker-data');
+const { limitText, voiceNote, reaction, cleanImage, replyRef, IMAGE_MAX } = require('./chat-content');
+const IMG_PART = 32000,
+  IMG_PARTS = Math.ceil(IMAGE_MAX / IMG_PART);
+const MESSAGE_ID = /^[a-f0-9]{12}$/;
 // Waiting for the leader after joining: knock this often, give up after.
 const KNOCK_MS = 2500;
 const NOT_FOUND_MS = 45000;
@@ -43,9 +36,19 @@ const NOT_FOUND_MS = 45000;
 // enough for filtered networks to freeze a relay connection within seconds).
 const CARD_GAP_MS = 2500;
 const ASK_GAP_MS = 5000;
-const cardKey = (skin, cape, model) => crypto.createHash('sha256').update(`${skin || ''}|${cape || ''}|${model || ''}`).digest('hex').slice(0, 16);
+const cardKey = (skin, cape, model) =>
+  crypto
+    .createHash('sha256')
+    .update(`${skin || ''}|${cape || ''}|${model || ''}`)
+    .digest('hex')
+    .slice(0, 16);
 const SK = /^[a-f0-9]{16}$/;
-const cleanCos = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && /^[a-z0-9_]{1,32}$/.test(x)).slice(0, 4) : []);
+const cleanCos = (v) =>
+  Array.isArray(v) ? v.filter((x) => typeof x === 'string' && /^[a-z0-9_]{1,32}$/.test(x)).slice(0, 4) : [];
+
+// the name in the game (a Java nick) and the Xbox gamertag (Bedrock): what cosmetics are matched by
+const cleanGame = (v) => (typeof v === 'string' && /^[A-Za-z0-9_]{1,16}$/.test(v) ? v : '');
+const cleanTag = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 32) : '');
 
 let party = null;
 const listeners = new Set();
@@ -67,14 +70,18 @@ function newCode() {
 
 // "abcd-efgh", "ABCD EFGH" → "ABCDEFGH"; null if it can't be a code.
 function normalize(code) {
-  const c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const c = String(code || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
   return c.length === 8 && [...c].every((ch) => ALPHABET.includes(ch)) ? c : null;
 }
 
 const pretty = (code) => `${code.slice(0, 4)}-${code.slice(4)}`;
 
 function secretsFor(code) {
-  const key = Buffer.from(crypto.hkdfSync('sha256', Buffer.from(code, 'utf8'), Buffer.from('mclauncher-party'), Buffer.from('key'), 32));
+  const key = Buffer.from(
+    crypto.hkdfSync('sha256', Buffer.from(code, 'utf8'), Buffer.from('mclauncher-party'), Buffer.from('key'), 32),
+  );
   const topic = `mcl/p/${crypto.createHash('sha256').update(`mclauncher-party-topic:${code}`).digest('hex').slice(0, 32)}`;
   return { key, topic };
 }
@@ -104,7 +111,22 @@ function view() {
   const now = Date.now();
   const members = [...party.members.values()]
     .filter((m) => (m.self || now - m.seen < GONE_MS) && (!party.approved || party.approved.has(m.id)))
-    .map(({ id, name, skin, cape, model, edition, leader, self, voice, launchSync, cos }) => ({ id, name, skin, cape: cape || '', model, edition, leader, self, voice: voice || null, launchSync: !!launchSync, cos: cos || [] }));
+    // another's cosmetics: the shop's only as our server vouches for them (cosmetic-trust.js)
+    .map(({ id, name, game, tag, skin, cape, model, edition, leader, self, voice, launchSync, cos, xuid }) => ({
+      id,
+      name,
+      game,
+      tag,
+      skin,
+      cape: cape || '',
+      model,
+      edition,
+      leader,
+      self,
+      voice: voice || null,
+      launchSync: !!launchSync,
+      cos: self ? cos || [] : require('./cosmetic-trust').trusted(cos, { xuid, name }),
+    }));
   return {
     active: true,
     capacity: CAPACITY,
@@ -112,8 +134,10 @@ function view() {
     leader: party.leader,
     connected: party.links.some((l) => l.up),
     reconnecting: !!party.connectionLost,
-    reconnecting: !!party.connectionLost,
-    relay: party.links.filter((l) => l.up).map((l) => l.url).join(', '),
+    relay: party.links
+      .filter((l) => l.up)
+      .map((l) => l.url)
+      .join(', '),
     members,
     plan: party.plan,
     waiting: party.waiting,
@@ -128,7 +152,7 @@ function view() {
 const changed = () => {
   const state = view();
   if (party) {
-    const reachable = state.connected && (party.leader || state.members.some(m => m.id === party.leaderId));
+    const reachable = state.connected && (party.leader || state.members.some((m) => m.id === party.leaderId));
     if (reachable) {
       if (party.connectionLost) emit('connection', { connected: true });
       party.everConnected = true;
@@ -141,6 +165,10 @@ const changed = () => {
   }
   emit('changed', state);
 };
+// our server vouched for someone's shop items (or stopped): the party shown again
+require('./cosmetic-trust').onChange(() => {
+  if (party) changed();
+});
 
 // Sealed once, published on every relay we're on; `n` lets the others drop
 // the copies that arrive through the other relays.
@@ -148,7 +176,12 @@ function send(msg) {
   if (!party) return;
   const up = party.links.filter((l) => l.up);
   if (!up.length) return;
-  const packet = seal(party.key, { ...msg, id: party.selfId, at: Date.now(), n: crypto.randomBytes(6).toString('base64') });
+  const packet = seal(party.key, {
+    ...msg,
+    id: party.selfId,
+    at: Date.now(),
+    n: crypto.randomBytes(6).toString('base64'),
+  });
   for (const l of up) {
     try {
       l.client.publish(party.topic, packet);
@@ -164,7 +197,11 @@ function sendCard() {
   const wait = (party.cardAt || 0) + CARD_GAP_MS - Date.now();
   if (wait > 0) {
     const mine = party;
-    if (!party.cardTimer) party.cardTimer = setTimeout(() => { mine.cardTimer = null; if (party === mine) sendCard(); }, wait);
+    if (!party.cardTimer)
+      party.cardTimer = setTimeout(() => {
+        mine.cardTimer = null;
+        if (party === mine) sendCard();
+      }, wait);
     return;
   }
   party.cardAt = Date.now();
@@ -183,12 +220,27 @@ function askCard(member) {
 function hello() {
   if (!party) return;
   const me = party.members.get(party.selfId);
-  send({ t: 'hi', v: 2, name: me.name, sk: me.sk, model: me.model, edition: me.edition, leader: party.leader, voice: me.voice || null, xuid: me.xuid || '', launchSync: true, cos: me.cos || [] });
+  send({
+    t: 'hi',
+    v: 2,
+    name: me.name,
+    game: me.game,
+    tag: me.tag,
+    sk: me.sk,
+    model: me.model,
+    edition: me.edition,
+    leader: party.leader,
+    voice: me.voice || null,
+    xuid: me.xuid || '',
+    launchSync: true,
+    cos: me.cos || [],
+  });
   if (!party.cardAt) sendCard();
   roster();
   if (party.leader && party.plan) send({ t: 'plan', plan: party.plan });
   if (party.leader && party.lan) send({ t: 'lan', open: true });
-  if (party.leader && party.followRevision) send({ t: 'follow', revision: party.followRevision, destination: party.destination || null });
+  if (party.leader && party.followRevision)
+    send({ t: 'follow', revision: party.followRevision, destination: party.destination || null });
   if (party.leader && party.prep) {
     for (const member of view().members) {
       if (!member.self && member.launchSync && !party.prep.states.has(member.id))
@@ -201,7 +253,10 @@ function hello() {
   }
   if (party.leader && party.started) {
     for (const id of party.started.pending) {
-      if (!party.members.has(id)) { party.started.pending.delete(id); continue; }
+      if (!party.members.has(id)) {
+        party.started.pending.delete(id);
+        continue;
+      }
       send({ t: 'start', to: id, plan: party.started.plan, startId: party.started.id });
     }
   }
@@ -213,7 +268,10 @@ function hello() {
 function roster() {
   if (!party?.leader) return;
   for (const [id, m] of party.members) if (!m.self && Date.now() - m.seen >= GONE_MS) party.members.delete(id);
-  send({ t: 'roster', members: view().members.map(({ skin, cape, ...m }) => ({ ...m, sk: party.members.get(m.id)?.sk || '' })) });
+  send({
+    t: 'roster',
+    members: view().members.map(({ skin, cape, ...m }) => ({ ...m, sk: party.members.get(m.id)?.sk || '' })),
+  });
 }
 
 // Which relays we last heard each member on (link key → ms).
@@ -263,8 +321,8 @@ function onMessage(topic, payload, link) {
   if (m.to && m.to !== party.selfId) return;
   const known = party.members.get(m.id);
   if (m.t === 'full' && m.to === party.selfId && m.id === party.leaderId) {
-    emit('ended', {reason:'full'});
-    leave({quiet:true});
+    emit('ended', { reason: 'full' });
+    leave({ quiet: true });
     return;
   }
   if (m.t === 'kick' && m.to === party.selfId && m.id === party.leaderId) {
@@ -273,30 +331,47 @@ function onMessage(topic, payload, link) {
     return;
   }
   if (m.t === 'roster' && !party.leader && m.id === party.leaderId && Array.isArray(m.members)) {
-    const cards = m.members.filter(x => x && typeof x.id === 'string').slice(0, CAPACITY);
-    if (new Set(cards.map(x => x.id)).size !== cards.length || !cards.some(x => x.id === party.leaderId)) return;
-    party.approved = new Set(cards.map(x => x.id));
+    const cards = m.members.filter((x) => x && typeof x.id === 'string').slice(0, CAPACITY);
+    if (new Set(cards.map((x) => x.id)).size !== cards.length || !cards.some((x) => x.id === party.leaderId)) return;
+    party.approved = new Set(cards.map((x) => x.id));
     if (!party.approved.has(party.selfId)) return;
     const self = party.members.get(party.selfId);
     const before = party.members;
-    party.members = new Map(cards.filter(x => typeof x.id === 'string').map(x => {
-      if (x.id === party.selfId) return [x.id, self];
-      const prev = before.get(x.id);
-      // an older leader still sends the skins; a current one only their keys
-      const legacy = typeof x.skin === 'string';
-      const sk = SK.test(x.sk || '') ? x.sk : '';
-      return [x.id, {
-        id:x.id, name:String(x.name || 'Player').slice(0,32),
-        skin:legacy ? textureUrl(x.skin, 'skin', 40000) : prev?.skin || '',
-        cape:legacy ? textureUrl(x.cape, 'cape', 40000) : prev?.cape || '',
-        model:x.model === 'slim' ? 'slim' : 'classic', edition:x.edition === 'bedrock' ? 'bedrock' : 'java',
-        leader:x.id === party.leaderId, self:false, voice:cleanVoice(x.voice), seen:Date.now(),
-        launchSync: !!x.launchSync,
-        sk: legacy ? '' : sk, cardSk: legacy ? '' : prev?.cardSk || '', askedAt: prev?.askedAt || 0, cos: cleanCos(x.cos),
-        xuid: prev?.xuid || '',
-        chatTimes:prev?.chatTimes || []
-      }];
-    }));
+    party.members = new Map(
+      cards
+        .filter((x) => typeof x.id === 'string')
+        .map((x) => {
+          if (x.id === party.selfId) return [x.id, self];
+          const prev = before.get(x.id);
+          // an older leader still sends the skins; a current one only their keys
+          const legacy = typeof x.skin === 'string';
+          const sk = SK.test(x.sk || '') ? x.sk : '';
+          return [
+            x.id,
+            {
+              id: x.id,
+              name: String(x.name || 'Player').slice(0, 32),
+              game: cleanGame(x.game),
+              tag: cleanTag(x.tag),
+              skin: legacy ? textureUrl(x.skin, 'skin', 40000) : prev?.skin || '',
+              cape: legacy ? textureUrl(x.cape, 'cape', 40000) : prev?.cape || '',
+              model: x.model === 'slim' ? 'slim' : 'classic',
+              edition: x.edition === 'bedrock' ? 'bedrock' : 'java',
+              leader: x.id === party.leaderId,
+              self: false,
+              voice: cleanVoice(x.voice),
+              seen: Date.now(),
+              launchSync: !!x.launchSync,
+              sk: legacy ? '' : sk,
+              cardSk: legacy ? '' : prev?.cardSk || '',
+              askedAt: prev?.askedAt || 0,
+              cos: cleanCos(x.cos),
+              xuid: prev?.xuid || '',
+              chatTimes: prev?.chatTimes || [],
+            },
+          ];
+        }),
+    );
     for (const member of party.members.values()) askCard(member);
     if (party.waiting) {
       party.waiting = false;
@@ -329,10 +404,11 @@ function onMessage(topic, payload, link) {
         send({ t: 'kick', to: m.id });
         return;
       }
-      for (const [id, member] of party.members) if (!member.self && Date.now() - member.seen >= GONE_MS) party.members.delete(id);
+      for (const [id, member] of party.members)
+        if (!member.self && Date.now() - member.seen >= GONE_MS) party.members.delete(id);
       if (!party.members.has(m.id) && party.members.size >= CAPACITY) {
         hello(); // identifies the leader before the targeted rejection
-        send({t:'full', to:m.id});
+        send({ t: 'full', to: m.id });
         return;
       }
     } else {
@@ -346,6 +422,8 @@ function onMessage(topic, payload, link) {
     const member = {
       id: m.id,
       name: String(m.name || 'Player').slice(0, 32),
+      game: cleanGame(m.game),
+      tag: cleanTag(m.tag),
       skin: legacy ? textureUrl(m.skin, 'skin', 40000) : known?.skin || '',
       cape: legacy ? textureUrl(m.cape, 'cape', 40000) : known?.cape || '',
       model: m.model === 'slim' ? 'slim' : 'classic',
@@ -365,11 +443,12 @@ function onMessage(topic, payload, link) {
     askCard(member);
     if (party.leader) hello();
     // a newcomer gets our hello and card straight away instead of on the next beat
-    if (fresh) setTimeout(() => {
-      hello();
-      if (party) party.cardAt = 0;
-      sendCard();
-    }, 300);
+    if (fresh)
+      setTimeout(() => {
+        hello();
+        if (party) party.cardAt = 0;
+        sendCard();
+      }, 300);
     changed();
   } else if (m.t === 'bye') {
     if (known && known.leader && !party.leader) {
@@ -383,12 +462,25 @@ function onMessage(topic, payload, link) {
     changed();
   } else if (m.t === 'chat' && known) {
     if (!allow(known)) return;
-    const entry = chatEntry(known, m.text, m.sticker, false);
-    if (entry) {
+    const entry = chatEntry(known, m.text, m.sticker, false, m.stickerImage, m.voiceNote, m.mid);
+    if (entry && replyRef(m.reply)) entry.reply = replyRef(m.reply);
+    if (entry && !party.chat.some((x) => x.id === entry.id && x.from === entry.from)) {
       party.chat.push(entry);
       if (party.chat.length > CHAT_KEEP) party.chat.splice(0, party.chat.length - CHAT_KEEP);
       emit('chat', entry);
     }
+  } else if (m.t === 'img' && known) {
+    receiveImage(known, m);
+  } else if (m.t === 'chatDel' && known) {
+    if (!allow(known)) return;
+    known.images?.delete(m.mid);
+    removeEntry(known.id, m.mid);
+  } else if (m.t === 'chatEdit' && known) {
+    if (!allow(known)) return;
+    applyEdit(known.id, m.mid, m.text, m.revision);
+  } else if (m.t === 'chatReact' && known) {
+    if (!allow(known)) return;
+    applyReaction(known.id, m.author, m.mid, m.emoji, m.revision);
   } else if (m.t === 'au' && known && known.voice && known.voice.on) {
     // relayed voice: Opus frames, base64; a burst limit per member
     const now = Date.now();
@@ -404,8 +496,13 @@ function onMessage(topic, payload, link) {
     known.voice = cleanVoice(m.voice);
     known.seen = Date.now();
     changed();
-  } else if (m.t === 'world' && known && m.to === party.selfId &&
-      (party.leader || m.id === party.leaderId) && (!party.approved || party.approved.has(m.id))) {
+  } else if (
+    m.t === 'world' &&
+    known &&
+    m.to === party.selfId &&
+    (party.leader || m.id === party.leaderId) &&
+    (!party.approved || party.approved.has(m.id))
+  ) {
     if (validWorldFrame(m.frame)) emit('world', { from: m.id, frame: m.frame });
   } else if (m.t === 'rtc' && known && m.to === party.selfId && SIGNALS.includes(m.kind)) {
     // WebRTC offers/answers for the renderer: the voice call, and t* for the
@@ -534,11 +631,171 @@ function cleanVoice(v) {
 }
 
 // Text without control characters, at most 500 of them; or a sticker id.
-function chatEntry(member, text, sticker, self) {
-  const t = String(text == null ? '' : text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, 500);
-  const s = typeof sticker === 'string' && STICKER.test(sticker) ? sticker : '';
-  if (!t && !s) return null;
-  return { id: crypto.randomBytes(6).toString('hex'), from: member.id, name: member.name, text: t, sticker: s, at: Date.now(), self };
+function chatEntry(member, text, sticker, self, stickerImage, audio, mid, image) {
+  const picture = cleanImage(image);
+  if (picture)
+    return {
+      id: MESSAGE_ID.test(mid || '') ? mid : crypto.randomBytes(6).toString('hex'),
+      from: member.id,
+      name: member.name,
+      text: '',
+      sticker: '',
+      image: picture,
+      at: Date.now(),
+      self,
+      revision: 0,
+      reactions: {},
+      reactionVersions: {},
+    };
+  const t = limitText(text).trim(),
+    note = voiceNote(audio);
+  const data = cleanSticker(sticker, stickerImage);
+  const s = data.sticker || '';
+  if (!t && !s && !note) return null;
+  return {
+    id: MESSAGE_ID.test(mid || '') ? mid : crypto.randomBytes(6).toString('hex'),
+    from: member.id,
+    name: member.name,
+    text: note || s ? '' : t,
+    sticker: note ? '' : s,
+    ...(note ? { voiceNote: note } : data),
+    at: Date.now(),
+    self,
+    revision: 0,
+    reactions: {},
+    reactionVersions: {},
+  };
+}
+
+function applyEdit(author, id, text, revision) {
+  const entry = party?.chat.find((m) => m.id === id && m.from === author);
+  const clean = limitText(text).trim();
+  if (
+    !entry ||
+    !entry.text ||
+    entry.voiceNote ||
+    entry.sticker ||
+    !clean ||
+    !Number.isSafeInteger(revision) ||
+    revision < 1 ||
+    revision <= (entry.revision || 0)
+  )
+    return false;
+  entry.text = clean;
+  entry.revision = revision;
+  entry.edited = true;
+  emit('chatUpdate', entry);
+  return true;
+}
+function applyReaction(actor, author, id, emoji, revision) {
+  const entry = party?.chat.find((m) => m.id === id && m.from === author),
+    value = reaction(emoji);
+  if (
+    !entry ||
+    value === null ||
+    !Number.isSafeInteger(revision) ||
+    revision < 1 ||
+    revision <= ((entry.reactionVersions || {})[actor] || 0)
+  )
+    return false;
+  entry.reactionVersions = { ...entry.reactionVersions, [actor]: revision };
+  entry.reactions = { ...entry.reactions, [actor]: value };
+  emit('chatUpdate', entry);
+  return true;
+}
+function editMessage(id, text) {
+  if (!party) throw new Error('Лобби закрыто.');
+  const me = party.members.get(party.selfId);
+  if (!me || !allow(me)) throw new Error('Не так быстро.');
+  const entry = party.chat.find((m) => m.id === id && m.self);
+  if (!entry) throw new Error('Сообщение не найдено.');
+  const revision = (entry.revision || 0) + 1;
+  if (!applyEdit(me.id, id, text, revision)) throw new Error('Можно редактировать только свой текст.');
+  send({ t: 'chatEdit', mid: id, text: entry.text, revision });
+  return entry;
+}
+function reactMessage(author, id, emoji) {
+  if (!party) throw new Error('Лобби закрыто.');
+  const me = party.members.get(party.selfId);
+  if (!me || !allow(me)) throw new Error('Не так быстро.');
+  const entry = party.chat.find((m) => m.id === id && m.from === author);
+  if (!entry) throw new Error('Сообщение не найдено.');
+  const revision = ((entry.reactionVersions || {})[me.id] || 0) + 1;
+  if (!applyReaction(me.id, author, id, emoji, revision)) throw new Error('Неизвестная реакция.');
+  send({ t: 'chatReact', mid: id, author, emoji, revision });
+  return entry;
+}
+
+// A picture is too big for one packet: it travels in parts.
+function sendImage(entry) {
+  const mine = party,
+    total = Math.ceil(entry.image.length / IMG_PART);
+  const next = (i) => {
+    if (party !== mine || entry.deleted || i >= total) return;
+    send({
+      t: 'img',
+      mid: entry.id,
+      reply: entry.reply,
+      i,
+      total,
+      d: entry.image.slice(i * IMG_PART, (i + 1) * IMG_PART),
+    });
+    setTimeout(next, 150, i + 1);
+  };
+  next(0);
+}
+function receiveImage(member, m) {
+  const { mid, i, total, d } = m;
+  if (
+    !MESSAGE_ID.test(mid || '') ||
+    !Number.isInteger(total) ||
+    total < 1 ||
+    total > IMG_PARTS ||
+    !Number.isInteger(i) ||
+    i < 0 ||
+    i >= total ||
+    typeof d !== 'string' ||
+    d.length > IMG_PART
+  )
+    return;
+  const pending = member.images || (member.images = new Map());
+  for (const [key, p] of pending) if (Date.now() - p.at > 60000) pending.delete(key);
+  let p = pending.get(mid);
+  if (!p) {
+    if (pending.size >= 2 || !allow(member)) return;
+    pending.set(mid, (p = { parts: new Array(total), got: 0, at: Date.now() }));
+  }
+  if (p.parts.length !== total || p.parts[i] !== undefined) return;
+  p.parts[i] = d;
+  if (++p.got < total) return;
+  pending.delete(mid);
+  const entry = chatEntry(member, '', '', false, '', null, mid, p.parts.join(''));
+  if (!entry || party.chat.some((x) => x.id === mid && x.from === member.id)) return;
+  if (replyRef(m.reply)) entry.reply = replyRef(m.reply);
+  party.chat.push(entry);
+  if (party.chat.length > CHAT_KEEP) party.chat.splice(0, party.chat.length - CHAT_KEEP);
+  emit('chat', entry);
+}
+function removeEntry(author, id) {
+  const at = party?.chat.findIndex((m) => m.id === id && m.from === author) ?? -1;
+  if (at < 0) return null;
+  const [entry] = party.chat.splice(at, 1);
+  emit('chatDelete', { id, from: author });
+  return entry;
+}
+// everyone: only our own, the others drop it too; else only hidden here
+function deleteMessage(author, id, everyone) {
+  if (!party) throw new Error('Лобби закрыто.');
+  const entry = party.chat.find((m) => m.id === id && m.from === author);
+  if (!entry) throw new Error('Сообщение не найдено.');
+  if (everyone) {
+    if (!entry.self) throw new Error('Удалить у всех можно только своё сообщение.');
+    if (!allow(party.members.get(party.selfId))) throw new Error('Не так быстро.');
+    entry.deleted = true;
+    send({ t: 'chatDel', mid: id });
+  }
+  removeEntry(author, id);
+  return true;
 }
 
 // No more than 6 messages per 5 seconds from one member.
@@ -581,18 +838,17 @@ function relayGroups() {
 // (or through a leader that reaches both).
 async function probeRelays(timeout = 9000) {
   const groups = relayGroups();
-  return Promise.all(groups.map(async (urls) => {
-    const started = Date.now();
-    const clients = urls.map((url) => new MqttClient(url, {}));
-    try {
-      const url = await Promise.any(clients.map((c, i) => c.connect(timeout).then(() => urls[i])));
-      return { key: linkKey(urls), ok: true, url: url.replace(/\/\/[^@/]*@/, '//'), ms: Date.now() - started };
-    } catch {
-      return { key: linkKey(urls), ok: false, url: '', ms: Date.now() - started };
-    } finally {
-      for (const c of clients) c.close();
-    }
-  }));
+  return Promise.all(
+    groups.map(async (urls) => {
+      const started = Date.now();
+      try {
+        const url = await Promise.any(urls.map((url) => require('./relay-probe')(url, timeout)));
+        return { key: linkKey(urls), ok: true, url: url.replace(/\/\/[^@/]*@/, '//'), ms: Date.now() - started };
+      } catch {
+        return { key: linkKey(urls), ok: false, url: '', ms: Date.now() - started };
+      }
+    }),
+  );
 }
 
 // What about this network makes direct connections unlikely: a VPN in TUN
@@ -602,7 +858,13 @@ function networkHints() {
   const hints = { vpn: false, hotspot: false };
   for (const [name, addrs] of Object.entries(require('os').networkInterfaces())) {
     const live = (addrs || []).some((a) => !a.internal);
-    if (live && /tun|wintun|wireguard|happ|amnezia|outline|clash|sing-?box|v2ray|xray|hiddify|nekobox|openvpn|tap-windows/i.test(name)) hints.vpn = true;
+    if (
+      live &&
+      /tun|wintun|wireguard|happ|amnezia|outline|clash|sing-?box|v2ray|xray|hiddify|nekobox|openvpn|tap-windows/i.test(
+        name,
+      )
+    )
+      hints.vpn = true;
     if ((addrs || []).some((a) => a.family === 'IPv4' && /^172\.20\.10\.\d+$/.test(a.address))) hints.hotspot = true;
   }
   return hints;
@@ -622,6 +884,7 @@ function linkKey(urls) {
 async function openLink(mine, link) {
   if (party !== mine || link.closed) return false;
   const clients = [];
+  link.pending = clients;
   const winner = await new Promise((resolve) => {
     let left = link.urls.length;
     for (const url of link.urls) {
@@ -636,35 +899,51 @@ async function openLink(mine, link) {
         },
       });
       clients.push(client);
-      client.connect(RELAY_TIMEOUT_MS).then(
-        () => resolve({ client, url }),
-        () => --left === 0 && resolve(null),
-      );
+      client
+        .connect(RELAY_TIMEOUT_MS)
+        .then(async () => {
+          await client.subscribe(mine.topic, 8000);
+          return client;
+        })
+        .then(
+          () => resolve({ client, url }),
+          () => {
+            client.close();
+            if (--left === 0) resolve(null);
+          },
+        );
     }
   });
+  link.pending = [];
   for (const c of clients) if (!winner || c !== winner.client) c.close();
   if (!winner) {
-    log.warn(`Party relay ${new URL(link.urls[0]).hostname}: no answer`);
+    if (!link.failed && party === mine && !link.closed)
+      log.warn(`Party relay ${new URL(link.urls[0]).hostname}: unavailable; retrying in background`);
+    link.failed = true;
     return false;
   }
   if (party !== mine || link.closed) {
     winner.client.close();
     return false;
   }
-  winner.client.subscribe(party.topic);
   link.client = winner.client;
   link.url = winner.url;
   link.up = true;
   link.delay = 3000;
+  link.failed = false;
   changed();
   return true;
 }
 
 function scheduleLink(mine, link) {
+  if (party !== mine || link.closed) return;
   clearTimeout(link.retry);
   link.retry = setTimeout(async () => {
     if (party !== mine || link.closed) return;
-    if (await openLink(mine, link)) setTimeout(hello, 400);
+    if (await openLink(mine, link))
+      setTimeout(() => {
+        if (party === mine) hello();
+      }, 400);
     else {
       link.delay = Math.min(30000, (link.delay || 3000) * 2);
       scheduleLink(mine, link);
@@ -693,7 +972,26 @@ async function begin(code, me, leader) {
     seen: new Set(),
     via: new Map(),
     cardAt: 0,
-    members: new Map([[selfId, { id: selfId, name: String(me.name || 'Player').slice(0, 32), skin: me.skin || '', cape: me.cape || '', cos: cleanCos(me.cos), model: me.model === 'slim' ? 'slim' : 'classic', edition: me.edition === 'bedrock' ? 'bedrock' : 'java', xuid: /^\d{1,20}$/.test(String(me.xuid || '')) ? String(me.xuid) : '', leader, self: true, seen: Date.now() }]]),
+    members: new Map([
+      [
+        selfId,
+        {
+          id: selfId,
+          name: String(me.name || 'Player').slice(0, 32),
+          game: cleanGame(me.game),
+          tag: cleanTag(me.tag),
+          skin: me.skin || '',
+          cape: me.cape || '',
+          cos: cleanCos(me.cos),
+          model: me.model === 'slim' ? 'slim' : 'classic',
+          edition: me.edition === 'bedrock' ? 'bedrock' : 'java',
+          xuid: /^\d{1,20}$/.test(String(me.xuid || '')) ? String(me.xuid) : '',
+          leader,
+          self: true,
+          seen: Date.now(),
+        },
+      ],
+    ]),
   };
   const self = party.members.get(selfId);
   self.sk = cardKey(self.skin, self.cape, self.model);
@@ -702,17 +1000,22 @@ async function begin(code, me, leader) {
   // every relay at once; the party is on as soon as one answers, the rest
   // join in (or keep trying) in the background
   party.links = relayGroups().map((urls) => ({ urls, key: linkKey(urls), up: false, client: null, url: '' }));
-  const tries = party.links.map((link) => openLink(mine, link).then((ok) => {
-    if (!ok) scheduleLink(mine, link);
-    // a relay that answers late: the others there learn about us now
-    else if (mine.beat) setTimeout(hello, 400);
-    return ok;
-  }));
+  const tries = party.links.map((link) =>
+    openLink(mine, link).then((ok) => {
+      if (!ok) scheduleLink(mine, link);
+      // a relay that answers late: the others there learn about us now
+      else if (mine.beat)
+        setTimeout(() => {
+          if (party === mine) hello();
+        }, 400);
+      return ok;
+    }),
+  );
   const first = await new Promise((resolve) => {
     let left = tries.length;
     for (const t of tries) t.then((ok) => (ok ? resolve(true) : --left === 0 && resolve(false)));
   });
-  if (party !== mine) return view();
+  if (party !== mine) throw new Error('Подключение к лобби отменено.');
   if (!first) {
     for (const l of mine.links) {
       l.closed = true;
@@ -720,15 +1023,23 @@ async function begin(code, me, leader) {
     }
     party = null;
     changed();
-    throw new Error('Не удалось подключиться к ретрансляторам лобби. Проверьте интернет и адрес ретранслятора в настройках.');
+    throw new Error(
+      'Не удалось подключиться к ретрансляторам лобби. Проверьте интернет и адрес ретранслятора в настройках.',
+    );
   }
-  // the subscription settles before the first hello goes out
-  setTimeout(hello, 500);
+  setTimeout(() => {
+    if (party === mine) hello();
+  }, 500);
   party.beat = setInterval(() => {
     hello();
     changed(); // drops members who stopped beating
   }, HEARTBEAT_MS);
-  log.info(`Party ${leader ? 'created' : 'joined'} (${party.links.filter((l) => l.up).map((l) => l.url).join(', ')}).`);
+  log.info(
+    `Party ${leader ? 'created' : 'joined'} (${party.links
+      .filter((l) => l.up)
+      .map((l) => l.url)
+      .join(', ')}).`,
+  );
   changed();
   return view();
 }
@@ -775,6 +1086,7 @@ function leave({ quiet = false } = {}) {
   for (const l of p.links) {
     l.closed = true;
     clearTimeout(l.retry);
+    for (const client of l.pending || []) client.close();
     setTimeout(() => l.client && l.client.close(), 300);
   }
   changed();
@@ -795,8 +1107,13 @@ function start(plan) {
   party.prep = null;
   clearInterval(party.prepTimer);
   party.started = {
-    id: crypto.randomBytes(8).toString('hex'), plan: party.plan,
-    pending: new Set(view().members.filter(m => !m.self && m.launchSync).map(m => m.id)),
+    id: crypto.randomBytes(8).toString('hex'),
+    plan: party.plan,
+    pending: new Set(
+      view()
+        .members.filter((m) => !m.self && m.launchSync)
+        .map((m) => m.id),
+    ),
   };
   send({ t: 'start', plan: party.plan, startId: party.started.id });
   log.info(`Party start → ${party.plan.server || '(no server)'}.`);
@@ -832,13 +1149,24 @@ function kick(id) {
   return view();
 }
 
-function say({ text = '', sticker = '' } = {}) {
+function say({ text = '', sticker = '', stickerImage = '', voiceNote: audio = null, image = '', reply = null } = {}) {
   if (!party) throw new Error('Вы не в пати.');
   const me = party.members.get(party.selfId);
   if (!allow(me)) throw new Error('Не так быстро.');
-  const entry = chatEntry(me, text, sticker, true);
+  const entry = chatEntry(me, text, sticker, true, stickerImage, audio, undefined, image);
   if (!entry) return null;
-  send({ t: 'chat', text: entry.text, sticker: entry.sticker });
+  if (replyRef(reply)) entry.reply = replyRef(reply);
+  if (entry.image) sendImage(entry);
+  else
+    send({
+      t: 'chat',
+      mid: entry.id,
+      text: entry.text,
+      sticker: entry.sticker,
+      stickerImage: entry.stickerImage,
+      voiceNote: entry.voiceNote,
+      reply: entry.reply,
+    });
   party.chat.push(entry);
   if (party.chat.length > CHAT_KEEP) party.chat.splice(0, party.chat.length - CHAT_KEEP);
   emit('chat', entry);
@@ -866,8 +1194,18 @@ function emote(id) {
 function updateMe(me) {
   if (!party) return view();
   const self = party.members.get(party.selfId);
-  if (me && typeof me.skin === 'string' && (me.skin === '' || (me.skin.startsWith('data:image/png;base64,') && me.skin.length < 40000))) self.skin = me.skin;
-  if (me && typeof me.cape === 'string' && (me.cape === '' || (me.cape.startsWith('data:image/png;base64,') && me.cape.length < 40000))) self.cape = me.cape;
+  if (
+    me &&
+    typeof me.skin === 'string' &&
+    (me.skin === '' || (me.skin.startsWith('data:image/png;base64,') && me.skin.length < 40000))
+  )
+    self.skin = me.skin;
+  if (
+    me &&
+    typeof me.cape === 'string' &&
+    (me.cape === '' || (me.cape.startsWith('data:image/png;base64,') && me.cape.length < 40000))
+  )
+    self.cape = me.cape;
   if (me && (me.model === 'slim' || me.model === 'classic')) self.model = me.model;
   if (me && Array.isArray(me.cos)) self.cos = cleanCos(me.cos);
   const sk = cardKey(self.skin, self.cape, self.model);
@@ -897,14 +1235,24 @@ function signal(to, kind, sdp) {
 }
 
 function validWorldFrame(p) {
-  return p && typeof p === 'object' && /^[a-f0-9]{24}$/.test(p.id || '') &&
+  return (
+    p &&
+    typeof p === 'object' &&
+    /^[a-f0-9]{24}$/.test(p.id || '') &&
     ['probe', 'ready', 'open', 'data', 'ack', 'fin', 'reset'].includes(p.kind) &&
-    (p.data === undefined || (typeof p.data === 'string' && p.data.length <= 10924));
+    (p.data === undefined || (typeof p.data === 'string' && p.data.length <= 10924))
+  );
 }
 
 function world(to, frame) {
-  if (!party || !party.members.has(to) || (party.approved && !party.approved.has(to)) ||
-      (!party.leader && to !== party.leaderId) || !validWorldFrame(frame)) return false;
+  if (
+    !party ||
+    !party.members.has(to) ||
+    (party.approved && !party.approved.has(to)) ||
+    (!party.leader && to !== party.leaderId) ||
+    !validWorldFrame(frame)
+  )
+    return false;
   send({ t: 'world', to, frame });
   return true;
 }
@@ -924,6 +1272,9 @@ module.exports = {
   probeRelays,
   networkHints,
   say,
+  editMessage,
+  reactMessage,
+  deleteMessage,
   chatLog,
   setVoice,
   signal,

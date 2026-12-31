@@ -146,7 +146,7 @@ function moduleDir(pid){
  try{
   for(const n of fs.readdirSync(root)){
    const dir=path.join(root,n);
-   try{const f=JSON.parse(fs.readFileSync(path.join(dir,'telemetry.json'),'utf8'));if(f&&f.pid===pid&&fs.existsSync(path.join(dir,'mcl-bedrock.dll')))return dir;}catch{}
+   try{const file=path.join(dir,'telemetry.json'),dll=path.join(dir,'mcl-bedrock.dll');const f=JSON.parse(fs.readFileSync(file,'utf8'));if(f&&f.pid===pid&&Date.now()-fs.statSync(file).mtimeMs<3000&&hash(fs.readFileSync(dll))===manifest.files['mcl-bedrock.dll'].sha256)return dir;}catch{}
   }
  }catch{}
  return '';
@@ -155,7 +155,14 @@ function moduleDir(pid){
 function alive(pid){if(!pid)return false;try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}}
 // the folders of earlier launches (their module gone with their game)
 function sweep(keep){
- try{for(const n of fs.readdirSync(root))if(n.startsWith('launch-')&&path.join(root,n)!==keep&&path.join(root,n)!==session?.dir)fs.rm(path.join(root,n),{recursive:true,force:true},()=>{});}catch{}
+ try{for(const n of fs.readdirSync(root)){
+  if(!/^launch-[a-f0-9]{8}$/.test(n))continue;
+  const dir=path.resolve(root,n);if(path.dirname(dir)!==path.resolve(root)||dir===keep||dir===session?.dir)continue;
+  try{const f=JSON.parse(fs.readFileSync(path.join(dir,'telemetry.json'),'utf8'));if(alive(f.pid))continue;}catch{}
+  // A watcher may still own a fresh folder even before its first telemetry frame.
+  if(Date.now()-fs.statSync(dir).mtimeMs<3600000)continue;
+  fs.rm(dir,{recursive:true,force:true},()=>{});
+ }}catch{}
 }
 function stop(){stopped=true;clearInterval(timer);timer=null;if(watcher){try{watcher.kill();}catch{}watcher=null;}clear();}
 module.exports={start,stop,soon,state:()=>status,comfort:()=>comfortStatus,version};

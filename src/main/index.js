@@ -99,15 +99,6 @@ function main() {
     return m ? party.normalize(m[1]) || '' : '';
   }
   pendingInvite = inviteFrom(process.argv);
-  // mclauncher://redeem/MCL-XXXX-XXXX-XXXX — a code from the site: Settings →
-  // Activation code, filled in (activated there, by the player's own click)
-  let pendingRedeem = '';
-  function redeemFrom(argv) {
-    const link = (argv || []).find((a) => /^mclauncher:\/\//i.test(String(a)));
-    const m = link && /redeem\/([A-Za-z0-9-]{4,32})/i.exec(link);
-    return m ? m[1].toUpperCase() : '';
-  }
-  pendingRedeem = redeemFrom(process.argv);
   if (app.isPackaged) app.setAsDefaultProtocolClient('mclauncher');
 
   function send(channel, payload) {
@@ -149,17 +140,15 @@ function main() {
     // Screenshot runs open off-screen so they don't get in the way (or
     // under the mouse) of whoever is using the PC.
     const [cw, chh] = (arg('size') || '1140x800').split('x').map(Number);
-    const initialBounds = fitOnScreen(cfg.windowState, 1261, 860);
-    const bounds = capturePath ? { x: -4000, y: 40, width: cw || 1261, height: chh || 860 } : require('./window-bounds').fixedMainBounds(cfg.windowState, screen.getDisplayMatching(initialBounds).workArea);
+    const initialBounds = fitOnScreen(cfg.windowState, 1366, 880);
+    // one size (window-bounds.js), not stretched by its edges; maximized from the title bar:
+    // resizable only while maximized (a fixed window's maximize() fills nothing on Windows)
+    const bounds = capturePath ? { x: -4000, y: 40, width: cw || 1261, height: chh || 860 } : require('./window-bounds').mainBounds(cfg.windowState, screen.getDisplayMatching(initialBounds).workArea);
     mainWin = new BrowserWindow({
       ...bounds,
       skipTaskbar: !!capturePath,
-      minWidth: bounds.width,
-      minHeight: bounds.height,
-      maxWidth: bounds.width,
-      maxHeight: bounds.height,
       resizable: false,
-      maximizable: false,
+      maximizable: !capturePath,
       fullscreenable: false,
       frame: false,
       show: false,
@@ -171,6 +160,11 @@ function main() {
     secureContents(mainWin);
     mainWin.loadURL('mcl://app/index.html');
     mainWin.once('ready-to-show', () => {
+      // maximized when it was closed so
+      if (!capturePath && (cfg.windowState || {}).maximized) {
+        mainWin.setResizable(true);
+        mainWin.maximize();
+      }
       if (!startHidden || capturePath) mainWin.show();
       if (devTools) mainWin.webContents.openDevTools({ mode: 'detach' });
       if (capturePath && capturePage === 'console') openConsole();
@@ -204,6 +198,8 @@ function main() {
       send('win:maximized', true);
     });
     mainWin.on('unmaximize', () => {
+      // back to its one size, not to be stretched
+      mainWin.setResizable(false);
       persist();
       send('win:maximized', false);
     });
@@ -326,16 +322,23 @@ function main() {
 
   // look: {icon, kind} or {avatar, icon, kind} — a picture per kind of news
   // (notify-icons.js) instead of the app icon on every one
-  // With the game in front, the in-game overlay shows it instead (look.overlay:
-  // false keeps a pop-up for news that needs a click; look.overlayText: the
-  // wording for the overlay, where nothing can be clicked).
+  // The overlay owns in-game actions; Windows is the fallback outside a game.
   async function notify(title, body, onClick, look) {
     if (config.get().notifications === false) return;
-    if (look?.overlay !== false && require('./overlay').toast({ title, text: look?.overlayText || body, ...look })) return;
+    const ru = config.get().language !== 'en';
+    const actions = look?.actions || (onClick ? [{ label: ru ? 'Открыть' : 'Open', onClick }] : []);
+    if (look?.overlay !== false && require('./overlay').toast({ title, text: body, ...look, actions })) return;
     if (!Notification.isSupported()) return;
     const icon = await require('./notify-icons').picture(look);
     const n = new Notification({ title, body, icon });
-    if (onClick) n.on('click', onClick);
+    let responding = false;
+    if (onClick) n.on('click', async () => {
+      if (responding || (look?.valid && !look.valid())) return;
+      responding = true;
+      try { await onClick(); }
+      catch (e) { notify('MC Launcher', e.message, null, { icon: 'warning', kind: 'error' }); }
+      finally { responding = false; }
+    });
     n.show();
   }
 
@@ -429,8 +432,6 @@ function main() {
     showMain();
     const code = inviteFrom(argv);
     if (code) send('party:invite', code);
-    const redeem = redeemFrom(argv);
-    if (redeem) send('cosmetics:redeemLink', redeem);
   });
   app.on('before-quit', () => {
     quitting = true;
@@ -475,6 +476,7 @@ function main() {
 
     ipc.register({
       getMain: () => mainWin,
+      notify,
       showMain,
       openConsole,
       quit,
@@ -489,11 +491,6 @@ function main() {
       takeInvite: () => {
         const c = pendingInvite;
         pendingInvite = '';
-        return c;
-      },
-      takeRedeem: () => {
-        const c = pendingRedeem;
-        pendingRedeem = '';
         return c;
       },
     });
@@ -524,7 +521,7 @@ function main() {
       const signed = (cfg.accounts || []).find((a) => xuid && a.xuid === xuid);
       if (cfg.bedrockName) out.push({ name: cfg.bedrockName, cos: cos.worn((signed && keyOf(signed)) || cos.account()) });
       const p = party.state();
-      for (const m of [...((p.active && p.members) || []), ...(require('./nearby').state().members || [])]) if (!m.self) out.push({ name: m.name, cos: m.cos || [] });
+      for (const m of [...((p.active && p.members) || []), ...(require('./nearby').state().members || [])]) if (!m.self) for (const name of new Set([m.name, m.game, m.tag].filter(Boolean))) out.push({ name, cos: m.cos || [] });
       return out;
     };
     require('./bedrock-cosmetics').setWearers(cosmeticWearers);
@@ -565,6 +562,8 @@ function main() {
     cosmetics.setAccount(cosmeticsAccount);
     profiles.setAccount(cosmeticsAccount);
     cosmetics.init();
+    // the Mods tab's downloads (mods.js): how far, and a mods folder changed
+    require('./mods').onEvent((type, payload) => send(`mods:${type}`, payload));
     // the week's quests: to the window; a quest done — its coins, a short word (over the game: small, it goes by itself)
     const quests = require('./quests');
     quests.onEvent((type, payload) => {
@@ -589,8 +588,14 @@ function main() {
     profiles.onEvent((type, payload) => { if (type === 'changed') send('profile:changed', payload); });
     cosmetics.onEvent((type) => { if (type === 'changed') profiles.push(); });
     let profileName = '';
+    let partyAccount = (require('./auth').activeAccount() || {}).id || '';
     config.onChange(() => {
       const acc = require('./auth').activeAccount();
+      // another account: the lobby was the previous one's, leave it (a leader's closes)
+      if (((acc && acc.id) || '') !== partyAccount) {
+        partyAccount = (acc && acc.id) || '';
+        if (party.state().active) party.leave();
+      }
       const name = acc ? `${acc.id}|${acc.javaNick || acc.name}` : '';
       if (name !== profileName) {
         profileName = name;
@@ -659,7 +664,7 @@ function main() {
         send('task:done', payload);
       } else if (type === 'error') {
         send('task:error', payload);
-        if (!mainWin || !mainWin.isVisible()) notify('MC Launcher', payload.message, showMain, { icon: 'warning', kind: 'error' });
+        if (!mainWin || mainWin.isDestroyed()) notify('MC Launcher', payload.message, showMain, { icon: 'warning', kind: 'error' });
       } else if (type === 'cancelled') {
         send('task:cancelled', payload);
       }
@@ -682,7 +687,7 @@ function main() {
         const ru = cfg.language !== 'en';
         if (payload.crashed) {
           openConsole();
-          notify(ru ? 'Minecraft вылетел' : 'Minecraft crashed', ru ? `${payload.installName}: код выхода ${payload.code}. Подробности — в консоли.` : `${payload.installName}: exit code ${payload.code}. See the console.`, () => openConsole(), { icon: 'warning', kind: 'error' });
+          if (!mainWin || mainWin.isDestroyed()) notify(ru ? 'Minecraft вылетел' : 'Minecraft crashed', ru ? `${payload.installName}: код выхода ${payload.code}. Подробности — в консоли.` : `${payload.installName}: exit code ${payload.code}. See the console.`, () => openConsole(), { icon: 'warning', kind: 'error' });
         }
         if (hiddenForGame && !game.list().length) {
           hiddenForGame = false;
@@ -713,7 +718,7 @@ function main() {
 
     // Playing together: the ready check, the start and the leader's world
     // (party-game.js); the tunnel's TCP ends talk to the main window's page.
-    require('./party-game').init({ send, notify });
+    require('./party-game').init({ send, notify, show: showMain });
     require('./tunnel').init((channel, payload) => {
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(channel, payload);
     });
@@ -741,12 +746,14 @@ function main() {
           ? (ru ? 'Соединение с лобби восстановлено.' : 'Lobby connection restored.')
           : (ru ? 'Потеряно соединение с лобби. Переподключаемся автоматически…' : 'Lobby connection lost. Reconnecting automatically…');
         send('toast', { kind: payload.connected ? 'party' : 'error', text });
-        if (!mainWin || !mainWin.isVisible()) notify('MC Launcher', text, showMain, { icon: 'play', kind: 'party' });
+        if (!mainWin || mainWin.isDestroyed()) notify('MC Launcher', text, showMain, { icon: 'play', kind: 'party' });
       }
+      else if(type==='chatUpdate')send('party:chatUpdate',payload);
+      else if(type==='chatDelete')send('party:chatDelete',payload);
       else if (type === 'chat') {
         send('party:chat', payload);
         // a message from the lobby while playing: over the game
-        if (!payload.self) require('./overlay').toast({ title: payload.name, text: payload.sticker ? (config.get().language !== 'en' ? 'стикер' : 'sticker') : payload.text, kind: 'message', icon: 'chat', face: require('./notify-icons').faceOf((party.state().members || []).find((m) => m.id === payload.from)?.skin) });
+        if (!payload.self) require('./overlay').toast({ title: payload.name, text: payload.voiceNote ? (config.get().language!=='en'?'Голосовое сообщение':'Voice message') : payload.image ? (config.get().language !== 'en' ? 'Фото' : 'Photo') : payload.sticker ? (config.get().language !== 'en' ? 'стикер' : 'sticker') : payload.text, kind: 'message', icon: 'chat', face: require('./notify-icons').faceOf((party.state().members || []).find((m) => m.id === payload.from)?.skin) });
       }
       else if (type === 'emote' && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('party:emote', payload);
       else if (type === 'audio' && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('party:audio', payload);
@@ -756,7 +763,7 @@ function main() {
         // the game itself starts in party-game.js
         send('party:start', payload);
         const ru = config.get().language !== 'en';
-        if (!mainWin || !mainWin.isVisible()) notify('MC Launcher', ru ? `${payload.leader} запускает игру — подключаемся` : `${payload.leader} is starting the game — joining`, showMain, { icon: 'play', kind: 'party' });
+        if (!mainWin || mainWin.isDestroyed()) notify('MC Launcher', ru ? `${payload.leader} запускает игру — подключаемся` : `${payload.leader} is starting the game — joining`, showMain, { icon: 'play', kind: 'party' });
       }
     });
 
@@ -764,16 +771,14 @@ function main() {
       send('friends:changed', state);
       refreshTray();
     });
-    // a friend's lobby opened: the window shows a "Join"; hidden, a pop-up
+    // The renderer supplies our current skin for joining from the notification.
     const friendLobbies = require('./friend-lobbies');
     friendLobbies.onEvent((type, payload) => {
       if (type === 'changed') send('friends:lobbies', payload);
       else if (type === 'opened') {
         if (party.state().active) return;
-        send('friends:lobbyOpened', payload);
         const cfg = config.get();
-        const ru = cfg.language !== 'en';
-        if ((!mainWin || !mainWin.isVisible()) && cfg.notifyFriends !== false) notify(ru ? 'Приглашение в лобби' : 'Lobby invite', ru ? `У ${payload.gamertag} открыто лобби — нажмите, чтобы войти` : `${payload.gamertag} opened a lobby — click to join`, () => navigate('friends'), { face: payload.face, avatar: payload.avatar, icon: 'mail', kind: 'invite', overlayText: ru ? `${payload.gamertag} открыл лобби — войти можно в лаунчере` : `${payload.gamertag} opened a lobby — join from the launcher` });
+        if (cfg.notifyFriends !== false) send('friends:lobbyOpened', payload);
       }
     });
     friendLobbies.init();
@@ -784,8 +789,9 @@ function main() {
       if (type === 'changed') send('messages:changed', payload);
       else if (type === 'message' && !payload.looking) {
         const cfg = config.get();
+        if (cfg.notifyMessages === false) return;
         const ru = cfg.language !== 'en';
-        const body = payload.sticker ? (ru ? 'Стикер' : 'Sticker') : payload.text.length > 140 ? `${payload.text.slice(0, 139)}…` : payload.text;
+        const body = payload.voiceNote ? (ru?'Голосовое сообщение':'Voice message') : payload.image ? (ru ? 'Фото' : 'Photo') : payload.sticker ? (ru ? 'Стикер' : 'Sticker') : payload.text.length > 140 ? `${payload.text.slice(0, 139)}…` : payload.text;
         if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && mainWin.isFocused()) send('messages:incoming', { ...payload, body });
         else if (cfg.notifyMessages !== false) notify(payload.gamertag, body, () => navigate('friends', { xuid: payload.xuid, chat: true }), { avatar: payload.avatar, icon: 'chat', kind: 'message' });
       }
@@ -805,11 +811,7 @@ function main() {
         showMain();
         send('party:discordJoin', p);
       } else if (type === 'request') {
-        if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && mainWin.isFocused()) send('discord:request', p);
-        else {
-          const ru = config.get().language !== 'en';
-          notify(ru ? 'Просятся в лобби' : 'Asking to join', ru ? `${p.name} из Discord хочет в ваше лобби — нажмите, чтобы впустить` : `${p.name} on Discord wants to join your lobby — click to let them in`, () => discord.answer(p.id, true), { avatar: p.avatar, icon: 'mail', kind: 'invite', overlayText: ru ? `${p.name} из Discord хочет в ваше лобби — ответьте в лаунчере` : `${p.name} on Discord wants to join — answer in the launcher` });
-        }
+        send('discord:request', p);
       }
     });
     if (!capturePath && !testLaunch) discord.init({ game, bedrock, party });
@@ -867,6 +869,8 @@ function main() {
       })
       .catch((e) => log.warn(e.message));
     friends.start();
+    // accounts that signed in while Xbox didn't give their XUID get it now
+    if (!capturePath) require('./auth').repairXuids().catch(() => {});
     bedrock
       .detect()
       .then((d) => {

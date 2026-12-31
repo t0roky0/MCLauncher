@@ -49,6 +49,7 @@ async function readWorld(saveDir, install) {
     name: String(data.LevelName || path.basename(saveDir)),
     folder: path.basename(saveDir),
     mode,
+    hardcoreDead:!!data.hardcore&&(Number(data.Player?.playerGameType)===3||Number(data.GameType)===3||(typeof data.Player?.Health==='number'&&data.Player.Health<=0)),
     lastPlayed: Number(data.LastPlayed) || 0,
     version,
     hasIcon,
@@ -72,6 +73,23 @@ async function recentWorlds(installs, limit = 6) {
   }
   found.sort((a, b) => b.lastPlayed - a.lastPlayed);
   return found.slice(0, limit);
+}
+
+// The world a running game has open: entering one rewrites its session.lock.
+async function openWorldName(installId) {
+  const saves = path.join(config.dirs.instance(installId), 'saves');
+  let newest = null;
+  try {
+    for (const folder of await fsp.readdir(saves)) {
+      const at = await fsp.stat(path.join(saves, folder, 'session.lock')).then((s) => s.mtimeMs, () => 0);
+      if (at && (!newest || at > newest.at)) newest = { folder, at };
+    }
+  } catch {
+    return '';
+  }
+  if (!newest) return '';
+  const world = await readWorld(path.join(saves, newest.folder), { id: installId });
+  return world ? world.name : newest.folder;
 }
 
 function hasWorlds(install) {
@@ -236,4 +254,4 @@ function pingServer(address, timeoutMs = 5000) {
   });
 }
 
-module.exports = { recentWorlds, hasWorlds, worldIconPath, writeDefaultServers, savedServers, pingServer, DEFAULT_SERVERS };
+module.exports = { openWorldName, recentWorlds, hasWorlds, worldIconPath, writeDefaultServers, savedServers, pingServer, DEFAULT_SERVERS };

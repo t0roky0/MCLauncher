@@ -23,6 +23,7 @@ const worlds = require('./worlds');
 
 const MIME = {
   '.wasm': 'application/wasm',
+  '.ogg': 'audio/ogg',
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -39,7 +40,8 @@ const MIME = {
   '.map': 'application/json',
 };
 
-const REMOTE_HOSTS = [/(^|\.)textures\.minecraft\.net$/i, /(^|\.)xboxlive\.com$/i, /(^|\.)minecraft\.net$/i, /(^|\.)mojang\.com$/i, /(^|\.)minecraftservices\.com$/i, /^cdn\.discordapp\.com$/i];
+// (cdn.modrinth.com: the Mods tab's icons and screenshots)
+const REMOTE_HOSTS = [/(^|\.)textures\.minecraft\.net$/i, /(^|\.)xboxlive\.com$/i, /(^|\.)minecraft\.net$/i, /(^|\.)mojang\.com$/i, /(^|\.)minecraftservices\.com$/i, /^cdn\.discordapp\.com$/i, /^cdn\.modrinth\.com$/i, /^(media|mediafilez|edge)\.forgecdn\.net$/i];
 
 function registerPrivileges() {
   protocol.registerSchemesAsPrivileged([
@@ -64,7 +66,8 @@ function inside(root, rel) {
 async function serveFile(file, cache = false) {
   if (!file) return notFound();
   try {
-    const data = await fsp.readFile(file);
+    // a cosmetic's picture in the installed app is sealed (sealed.js): opened here, in memory
+    const data = await require('./sealed').readAsync(file);
     const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
     return new Response(data, { headers: headers(type, cache ? { 'Cache-Control': 'max-age=31536000, immutable' } : {}) });
   } catch {

@@ -6,7 +6,12 @@ import { t, getLang } from './i18n.js';
 import { icon } from './icons.js';
 import { api, store } from './core.js';
 import { button, toast, confirmDialog } from './ui.js';
-import { STICKER_IDS, stickerUrl } from './stickers.js';
+import { stickerUrl } from './stickers.js';
+import {chatComposer} from './chat-compose.js';
+import {messageActions} from './chat-actions.js';
+import {voiceMessage} from './voice-note.js';
+import {replyQuote} from './chat-reply.js';
+import {isBigEmoji} from '../../main/chat-content.js';
 
 const clock = (ms) => new Date(ms).toLocaleTimeString(getLang() === 'en' ? 'en-GB' : 'ru-RU', { hour: '2-digit', minute: '2-digit' });
 
@@ -31,14 +36,10 @@ export function dmChat(f, { picture, onBack }) {
   const nameEl = h('div.dm-name');
   const banner = h('div.dm-banners');
   const log = h('div.dm-log');
-  const input = h('textarea.dm-text', { rows: 1, maxLength: 1000, spellcheck: false });
-  const stickers = h(
-    'div.pp-stickers',
-    { hidden: true },
-    STICKER_IDS.map((id) => h('button.pp-sticker', { type: 'button', title: t(`sticker.${id}`), onclick: () => say({ sticker: id }) }, h('img', { src: stickerUrl(id, true), alt: '' }))),
-  );
-  const stickerBtn = button(null, { icon: 'smile', cls: 'btn-icon pp-stk-btn', title: t('chat.stickers'), onClick: () => toggleStickers() });
-  const sendBtn = button(null, { icon: 'send', cls: 'btn-icon', title: t('chat.send'), onClick: () => sendText() });
+  let disposed=false,revision=0;
+  const cache=new Map();let lastId='';
+  const composer=chatComposer({images:true,send:async msg=>{const sent=await api('messages:send',friend.xuid,msg);if(!disposed&&!conv.msgs.some(m=>m.id===sent.id&&m.self)){revision++;conv={...conv,msgs:[...conv.msgs,sent]};renderLog();}},edit:(m,text)=>api('messages:edit',friend.xuid,m.id,text),lastOwn:()=>conv.msgs.findLast(m=>m.self&&m.text&&!m.voiceNote&&!m.sticker)});
+  const input=composer.input;
   const head = h(
     'div.dm-head',
     button(null, { icon: 'back', cls: 'btn-sm btn-icon', title: t('dm.profile'), onClick: () => onBack && onBack() }),
@@ -46,42 +47,7 @@ export function dmChat(f, { picture, onBack }) {
     h('div.dm-who', nameEl, status),
     button(null, { icon: 'trash', cls: 'btn-sm btn-icon', title: t('dm.clear'), onClick: () => clearChat() }),
   );
-  el.append(head, banner, log, stickers, h('div.dm-compose', stickerBtn, input, sendBtn));
-
-  function toggleStickers(force) {
-    stickers.hidden = typeof force === 'boolean' ? !force : !stickers.hidden;
-    stickerBtn.classList.toggle('active', !stickers.hidden);
-  }
-
-  async function say(msg) {
-    try {
-      await api('messages:send', friend.xuid, msg);
-      toggleStickers(false);
-    } catch (e) {
-      toast(e.message, { kind: 'warn' });
-    }
-  }
-
-  function sendText() {
-    const text = input.value.trim();
-    if (!text) return;
-    input.value = '';
-    grow();
-    say({ text });
-  }
-
-  // Enter sends, Shift+Enter starts a new line; the box grows to four lines
-  function grow() {
-    input.style.height = 'auto';
-    input.style.height = `${Math.min(input.scrollHeight + 4, 96)}px`;
-  }
-  input.addEventListener('input', grow);
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendText();
-    } else if (e.key === 'Escape') toggleStickers(false);
-  });
+  el.append(head,banner,log,composer.el);
 
   async function clearChat() {
     if (!conv.msgs.length) return;
@@ -124,10 +90,11 @@ export function dmChat(f, { picture, onBack }) {
   function renderLog() {
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     if (!conv.msgs.length) {
+      for(const item of cache.values())item.note?.dispose();cache.clear();lastId='';
       swap(log, h('div.dm-empty', icon('chat', { scale: 3 }), h('div', t('dm.empty', { name: friend.gamertag }))));
       return;
     }
-    const rows = [];
+    const rows = [], visible=new Set();
     let day = '';
     let prev = null;
     for (const m of conv.msgs) {
@@ -135,26 +102,49 @@ export function dmChat(f, { picture, onBack }) {
       if (d !== day) {
         day = d;
         prev = null;
-        rows.push(h('div.dm-day', dayLabel(m.at)));
+        const dayKey='day:'+day;visible.add(dayKey);
+        if(!cache.has(dayKey))cache.set(dayKey,{row:h('div.dm-day',dayLabel(m.at))});
+        rows.push(cache.get(dayKey).row);
       }
       if (m.sys) {
-        rows.push(h(`div.dm-sys.${m.sys === 'newKey' ? 'warn' : 'good'}`, h('span.dm-sys-ic', icon(m.sys === 'newKey' ? 'warning' : 'check', { scale: 1 })), t(m.sys === 'newKey' ? 'dm.sysNewKey' : 'dm.sysTrusted', { name: friend.gamertag })));
+        const key='sys:'+m.id+':'+m.sys;visible.add(key);
+        if(!cache.has(key))cache.set(key,{row:h(`div.dm-sys.${m.sys === 'newKey' ? 'warn' : 'good'}`, h('span.dm-sys-ic', icon(m.sys === 'newKey' ? 'warning' : 'check', { scale: 1 })), t(m.sys === 'newKey' ? 'dm.sysNewKey' : 'dm.sysTrusted', { name: friend.gamertag }))});
+        rows.push(cache.get(key).row);
         prev = null;
         continue;
       }
       const grouped = prev && !!prev.self === !!m.self && m.at - prev.at < 120000;
       prev = m;
-      const body = m.sticker ? h('img.dm-sticker', { src: stickerUrl(m.sticker), alt: t(`sticker.${m.sticker}`) }) : h('div.dm-msg-text', m.text);
-      const meta = h('div.dm-meta', clock(m.at), stateMark(m));
-      const badge = m.unverified ? h('span.dm-unv', { 'data-tip': t('dm.unverified') }, icon('warning', { scale: 1 })) : null;
-      rows.push(h(`div.dm-msg${m.self ? '.self' : ''}${grouped ? '.grouped' : ''}${m.sticker ? '.stk' : ''}${m.unverified ? '.unv' : ''}`, h('div.dm-bubble', badge, body, meta)));
+      const key=(m.self?'self:':'peer:')+m.id;visible.add(key);let item=cache.get(key);
+      if(!item){
+        const note=m.voiceNote?voiceMessage(m.voiceNote):null;
+        const body=note?note.el:m.image?h('img.chat-image',{src:m.image,alt:'',onload:()=>{if(log.scrollHeight-log.scrollTop-log.clientHeight<260)log.scrollTop=log.scrollHeight;}}):m.sticker?h('img.dm-sticker',{src:stickerUrl(m.sticker,false,m.stickerImage),alt:'Стикер'}):h('div.dm-msg-text');
+        const meta=h('div.dm-meta'),me=store.get('dm')?.me||store.get('friends')?.me?.xuid||'';
+        const actions=messageActions(m,{me,react:(msg,emoji)=>api('messages:react',friend.xuid,msg.id,msg.self?me:friend.xuid,emoji),edit:composer.editMessage,reply:msg=>composer.replyTo(msg,{id:msg.id,author:msg.self?me:friend.xuid},msg.self?(getLang()==='en'?'You':'Вы'):friend.gamertag),remove:(msg,everyone)=>api('messages:delete',friend.xuid,msg.id,everyone)});
+        const badge=h('span.dm-unv',{'data-tip':t('dm.unverified')},icon('warning',{scale:1}));
+        const quote=replyQuote(log);
+        item={row:h('div.dm-msg',{'data-message-id':m.id},h('div.dm-bubble',badge,quote.el,body,actions.el,meta)),body,meta,actions,badge,note,quote};cache.set(key,item);
+      }
+      item.row.className=`dm-msg${m.self?' self':''}${grouped?' grouped':''}${m.sticker?' stk':''}${m.unverified?' unv':''}`;
+      item.badge.hidden=!m.unverified;
+      if(!m.voiceNote&&!m.sticker){item.body.textContent=m.text;item.body.classList.toggle('big-emoji',isBigEmoji(m.text));}
+      swap(item.meta,clock(m.at),m.edited?h('span',getLang()==='en'?'edited':'изм.'):null,stateMark(m));
+      item.actions.update(m);rows.push(item.row);
+      const mine=store.get('dm')?.me||store.get('friends')?.me?.xuid||'';
+      const source=m.reply&&conv.msgs.find(x=>!x.sys&&x.id===m.reply.id&&(x.self?mine:friend.xuid)===m.reply.author);
+      item.quote.update(m.reply,source,source?.self?(getLang()==='en'?'You':'Вы'):friend.gamertag);
     }
-    swap(log, rows);
+    const wanted=new Set(rows);
+    for(const node of [...log.children])if(!wanted.has(node))node.remove();
+    rows.forEach((node,i)=>{if(log.children[i]!==node)log.insertBefore(node,log.children[i]||null);});
+    for(const [key,item]of cache)if(!visible.has(key)){item.note?.dispose();cache.delete(key);}
     const last = conv.msgs[conv.msgs.length - 1];
-    if (atBottom || (last && last.self && Date.now() - last.at < 3000)) log.scrollTop = log.scrollHeight;
+    if(atBottom||(last?.self&&last.id!==lastId))log.scrollTop=log.scrollHeight;
+    lastId=last?.id||'';
   }
 
   function show(c) {
+    if(disposed||c.xuid!==friend.xuid)return;revision++;
     const first = !conv.msgs.length && c.msgs.length;
     conv = c;
     renderHead();
@@ -170,9 +160,10 @@ export function dmChat(f, { picture, onBack }) {
   renderHead();
   renderBanner();
   renderLog();
-  api('messages:get', friend.xuid).then(show).catch(() => {});
+  const requested=revision;api('messages:get',friend.xuid).then(c=>{if(revision===requested)show(c);}).catch(e=>{if(!disposed)toast(e.message,{kind:'warn'});});
   api('messages:open', friend.xuid).catch(() => {});
   setTimeout(() => {
+    if(disposed)return;
     log.scrollTop = log.scrollHeight;
     input.focus();
   }, 30);
@@ -186,8 +177,9 @@ export function dmChat(f, { picture, onBack }) {
       renderHead();
     },
     dispose() {
+      disposed=true;composer.dispose();for(const item of cache.values())item.note?.dispose();cache.clear();
       off();
-      api('messages:open', '').catch(() => {});
+      api('messages:close',friend.xuid).catch(()=>{});
     },
   };
 }

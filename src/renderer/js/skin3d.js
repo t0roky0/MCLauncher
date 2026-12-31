@@ -91,6 +91,14 @@ const ANIMATIONS = {
 // skinview3d draws every frame the monitor shows (144, 240 Hz): no more than
 // fps a second instead, the monitor's own rate while it's being turned. Its
 // clock counts the time between the frames drawn, so motion keeps its speed.
+// Every figure's rate by where you are: in the window (focused) — its own
+// rate; elsewhere (the window behind others) — at most 30 a second, nobody
+// watches it closely; minimised or hidden — nothing at all (rAF would stop
+// there anyway; this makes sure). Asked of the window each frame, not a flag
+// kept from the start (the page loads before the window is shown and focused).
+const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+const idleCap = () => (typeof document === 'undefined' || document.hasFocus() ? 0 : 30);
+
 function capFps(v, fps) {
   const draw = v.draw.bind(v);
   let last = performance.now();
@@ -100,7 +108,15 @@ function capFps(v, fps) {
     acc += t - last;
     last = t;
     if (v._disposed) return;
-    if (!fps || acc >= 1000 / fps - 4 || v.isUserRotating) {
+    if (hidden()) {
+      // minimised: check again in a moment, drawing nothing (a paused figure stays paused)
+      acc = 0;
+      if (!v.renderPaused) v.animationID = window.setTimeout(() => { if (!v.renderPaused && !v._disposed) window.requestAnimationFrame(() => v.draw()); }, 500);
+      return;
+    }
+    const cap = idleCap();
+    const limit = cap ? (fps ? Math.min(fps, cap) : cap) : fps;
+    if (!limit || acc >= 1000 / limit - 4 || v.isUserRotating) {
       acc = 0;
       draw();
     } else if (!v.renderPaused && !v._disposed) {
@@ -134,6 +150,8 @@ export class SkinStage {
     v.autoRotate = false;
     v.autoRotateSpeed = 0.9;
     v.playerWrapper.rotation.y = -0.42;
+    // not drawn until its skin is in: skinview3d's blank texture showed a white figure for a moment
+    v.playerObject.visible = false;
     frameFigure(v, 3.5, 1.5);
     capFps(v, fps);
     this.setAnimation('idle');
@@ -162,6 +180,7 @@ export class SkinStage {
     this.skinUrl = url || STEVE;
     await this.viewer.loadSkin(this.skinUrl, { model: model === 'slim' ? 'slim' : 'default' });
     preserveSkinAlpha(this.viewer);
+    this.viewer.playerObject.visible = true;
   }
 
   async setCape(url) {
@@ -266,6 +285,8 @@ const PI = Math.PI;
 // with the player itself back at the origin.
 function resetPlayer(p) {
   p.resetJoints();
+  // skinview3d resets head Y only; bows also move its Z around the waist.
+  p.skin.head.position.set(0, 0, 0);
   p.position.set(0, 0, 0);
   p.rotation.set(0, 0, 0);
 }
@@ -342,9 +363,9 @@ export class LobbyAnimation extends skinview3d.PlayerAnimation {
 
 // ---- one clock for every lobby figure -------------------------------------------
 // skinview3d gives every viewer its own loop. The lobby's figures share one
-// instead: 60 frames a second (a 144 or 240 Hz monitor's every frame kept a
-// whole core busy for a figure that sways), the monitor's own rate while a
-// figure is dragged, none while the window is hidden (setLobbyFps(0)).
+// instead, at the rate the page asks (setLobbyFps: Infinity — the monitor's
+// every frame; 30 with a game running), the monitor's own rate while a figure
+// is dragged, none while the window is hidden (setLobbyFps(0)).
 const figures = new Set();
 let lobbyFps = 60;
 const dragging = () => [...figures].some((f) => f.dragging);
@@ -394,6 +415,7 @@ function removeFigure(f) {
 // Rendered at twice the screen's resolution: pixel-art skins stay sharp
 // (anything less looks soft).
 const lobbyPixelRatio = () => Math.min(2.5, (window.devicePixelRatio || 1) * 2);
+const LOBBY_MAX_PIXELS = 1.7e6;
 
 // The player in the middle of the lobby: no orbit controls — dragging spins
 // the model (it eases back to face you), a click is reported to the page.
@@ -428,6 +450,8 @@ export class LobbyStage {
     this.dragging = false;
     v.playerWrapper.rotation.y = this.angle;
     v.playerObject.position.y = 0;
+    // not drawn until its skin is in (setSkin): no white figure for a moment on coming back to the lobby
+    v.playerObject.visible = false;
     frameFigure(v, 3, 0);
     this.onPlaced = null; // the page moves the name over the figure's top
     this.poseId = 'idle';
@@ -509,6 +533,7 @@ export class LobbyStage {
     await this.viewer.loadSkin(url || STEVE, { model: model === 'slim' ? 'slim' : 'default' });
     preserveSkinAlpha(this.viewer);
     this.anim.rig=new BendRig(this.viewer.playerObject.skin);
+    this.viewer.playerObject.visible = true;
     this.dirty = true;
   }
 
@@ -528,7 +553,16 @@ export class LobbyStage {
     const v = this.viewer;
     v.playerWrapper.updateMatrixWorld(true);
     v.camera.updateMatrixWorld();
-    const box = new Box3().setFromObject(v.playerObject.skin.head);
+    // measured with the head at rest: it turns after the cursor, and the name
+    // would jump with it each time it's placed again
+    const p3 = v.playerObject;
+    const head = p3.skin.head;
+    const turned = head.rotation.clone();
+    head.rotation.set(0, 0, 0);
+    v.playerWrapper.updateMatrixWorld(true);
+    const box = new Box3().setFromObject(head);
+    head.rotation.copy(turned);
+    v.playerWrapper.updateMatrixWorld(true);
     if (box.isEmpty()) return 0;
     const p = new Vector3(0, box.max.y, 0).project(v.camera);
     return Math.max(0, Math.round(((1 - p.y) / 2) * v.height));
@@ -552,6 +586,10 @@ export class LobbyStage {
   }
 
   resize(w, h) {
+    // twice the screen's resolution, but not past ~1.7 million pixels a frame:
+    // in a maximized window the figure is big enough to stay sharp with less
+    const ratio = Math.max(1, Math.min(lobbyPixelRatio(), Math.sqrt(LOBBY_MAX_PIXELS / Math.max(1, w * h))));
+    if (Math.abs(ratio - this.viewer.pixelRatio) > 0.01) this.viewer.pixelRatio = ratio;
     this.viewer.setSize(w, h);
     this.dirty = true;
   }
@@ -622,11 +660,18 @@ function cardPose(v) {
   p.skin.head.rotation.y = 0.25;
 }
 
+// A thumbnail's picture as an object URL, encoded off the page's thread
+// (toDataURL encoded each one on it, synchronously: a skin library of any
+// size stuttered as its cards came in), and a frame for the page between two.
+const pictureUrl = (canvas) => new Promise((resolve) => canvas.toBlob((b) => resolve(b ? URL.createObjectURL(b) : canvas.toDataURL('image/png')), 'image/png'));
+const breathe = () => new Promise((r) => requestAnimationFrame(() => r()));
+
 // The pose picker shows the player's own skin in every pose.
 export function posePreview(url, model, poseId) {
   const key = `pose|${url}|${model}|${poseId}`;
   if (thumbCache.has(key)) return Promise.resolve(thumbCache.get(key));
   const job = queue.then(async () => {
+    await breathe();
     const v = thumbStage();
     await v.loadSkin(url || STEVE, { model: model === 'slim' ? 'slim' : 'default' });
     preserveSkinAlpha(v);
@@ -641,7 +686,7 @@ export function posePreview(url, model, poseId) {
     v.render();
     rig.dispose();
     resetPlayer(p);
-    const data = v.canvas.toDataURL('image/png');
+    const data = await pictureUrl(v.canvas);
     thumbCache.set(key, data);
     return data;
   });
@@ -655,6 +700,7 @@ export function skinThumbnail(url, model = 'classic', capeUrl = '', tight = fals
   const key = `${url}|${model}|${capeUrl}|${tight}`;
   if (thumbCache.has(key)) return Promise.resolve(thumbCache.get(key));
   const job = queue.then(async () => {
+    await breathe();
     const v = thumbStage();
     await v.loadSkin(url, { model: model === 'slim' ? 'slim' : 'default' });
     preserveSkinAlpha(v);
@@ -685,7 +731,7 @@ export function skinThumbnail(url, model = 'classic', capeUrl = '', tight = fals
         canvas = crop;
       }
     }
-    const data = canvas.toDataURL('image/png');
+    const data = await pictureUrl(canvas);
     thumbCache.set(key, data);
     return data;
   });

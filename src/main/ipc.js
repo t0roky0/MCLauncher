@@ -50,16 +50,41 @@ function register(ctx) {
   handle('win:minimize', (e) => winOf(e) && winOf(e).minimize());
   handle('win:toggleMaximize', (e) => {
     const w = winOf(e);
-    if (!w || !w.isMaximizable()) return false;
+    if (!w) return false;
     if (w.isMaximized()) w.unmaximize();
-    else w.maximize();
+    else {
+      // the main window is of one size, resizable only while maximized (index.js puts it back)
+      if (!w.isResizable()) w.setResizable(true);
+      if (!w.isMaximizable()) return false;
+      w.maximize();
+    }
     return w.isMaximized();
   });
   handle('win:close', (e) => winOf(e) && winOf(e).close());
   handle('win:isMaximized', (e) => !!(winOf(e) && winOf(e).isMaximized()));
 
   // ---- app ------------------------------------------------------------------
-  // the shop: coins and packs (shop.js); coins come from our server only
+  const noticeActions = new (require('./notification-actions').NotificationActions)();
+  handle('app:notificationResult', (e, result) => noticeActions.finish(e.sender, result));
+  handle('app:notify', async (e, data = {}) => {
+    if (e.sender !== ctx.getMain()?.webContents) throw new Error('Invalid notification sender');
+    const id = str(data.id, 32);
+    const actions = (Array.isArray(data.actions) ? data.actions : []).slice(0, 2).map((a, index) => ({
+      label: str(a.label, 80), onClick: () => noticeActions.run(e.sender, id, index),
+    }));
+    const lobby = data.lobby ? str(data.lobby, 20) : '';
+    const valid = () => !e.sender.isDestroyed() && (!lobby || (!party.state().active && friendLobbies.list().some(l => l.xuid === lobby && l.count < l.capacity)));
+    if (!valid()) return false;
+    await ctx.notify(str(data.title || 'MC Launcher', 80), str(data.text, 2000), actions[0]?.onClick, {
+      kind: str(data.kind || 'info', 16), icon: str(data.icon || 'info', 24),
+      face: typeof data.face === 'string' ? data.face : '', avatar: typeof data.avatar === 'string' ? data.avatar : '',
+      ms: Math.max(1500, Math.min(30000, Number(data.ms) || 6000)),
+      key: lobby ? `lobby:${lobby}` : '', valid, actions,
+    });
+    return true;
+  });
+  // The local shop: gameplay coins, packs and a seasonal gift.
+  handle('shop:gift', () => require('./shop').gift());
   handle('shop:state', () => require('./shop').state());
   handle('shop:refresh', () => require('./shop').refresh());
   handle('shop:buy', (e, id) => require('./shop').buy(String(id || '')));
@@ -212,7 +237,10 @@ function register(ctx) {
   handle('servers:icon', (e, address) => bedrock.javaIcon(str(address, 256)));
 
   // ---- party -------------------------------------------------------------------------------------
-  const me = (m) => ({
+  const me = (m) => {
+    const acc = auth.activeAccount() || {};
+    const fs = friends.getState();
+    return {
     name: str(m && m.name, 32),
     skin: m && typeof m.skin === 'string' && m.skin.startsWith('data:image/png;base64,') && m.skin.length < 40000 ? m.skin : '',
     cape: m && typeof m.cape === 'string' && m.cape.startsWith('data:image/png;base64,') && m.cape.length < 40000 ? m.cape : '',
@@ -221,11 +249,17 @@ function register(ctx) {
     // what we wear, from our own list — not whatever the page says
     cos: require('./cosmetics').worn(),
     // ours, from the Xbox profile — not whatever the page says
-    xuid: String((friends.getState().me || {}).xuid || (auth.activeAccount() || {}).xuid || ''),
-  });
+    // the active account's first: the friends list may still be the previous account's
+    xuid: String(acc.xuid || (fs.accountId === acc.id && fs.me && fs.me.xuid) || ''),
+    game: String(acc.javaNick || acc.name || ''),
+    tag: String(acc.gamertag || ''),
+    };
+  };
   handle('app:gameDirOffer', () => require('./gamedir').pending());
   handle('app:gameDirAnswer', (e, move) => require('./gamedir').answer(!!move));
   handle('party:state', () => party.state());
+  handle('party:pendingWorld', () => require('./party-game').pendingWorld());
+  handle('party:acceptWorld', () => require('./party-game').acceptWorld());
   handle('party:create', (e, m) => party.create(me(m)));
   handle('party:join', (e, code, m) => party.join(str(code, 32), me(m)));
   handle('party:leave', () => party.leave());
@@ -235,9 +269,16 @@ function register(ctx) {
 
   // ---- messages between friends' launchers ----
   handle('messages:summary', () => messenger.summary());
-  const msgBody = (m) => ({ text: m && typeof m.text === 'string' ? str(m.text, 4000) : '', sticker: m && typeof m.sticker === 'string' ? str(m.sticker, 24) : '' });
+  const msgBody = (m) => ({ text: m && typeof m.text === 'string' ? str(m.text, 32000) : '', ...require('./sticker-data').cleanSticker(m?.sticker,m?.stickerImage),voiceNote:require('./chat-content').voiceNote(m?.voiceNote), image:require('./chat-content').cleanImage(m?.image), reply:require('./chat-content').replyRef(m?.reply) });
   handle('messages:get', (e, id) => messenger.conversation(xuid(id)));
+  handle('messages:edit',(e,id,mid,text)=>messenger.editMessage(xuid(id),str(mid,24),str(text,10000)));
+  handle('messages:delete',(e,id,mid,everyone)=>messenger.deleteMessage(xuid(id),str(mid,24),!!everyone));
+  handle('messages:react',(e,id,mid,author,emoji)=>messenger.reactMessage(xuid(id),str(mid,24),xuid(author),str(emoji,32)));
+  handle('party:edit',(e,mid,text)=>party.editMessage(str(mid,24),str(text,10000)));
+  handle('party:delete',(e,author,mid,everyone)=>party.deleteMessage(str(author,64),str(mid,24),!!everyone));
+  handle('party:react',(e,author,mid,emoji)=>party.reactMessage(str(author,64),str(mid,24),str(emoji,32)));
   handle('messages:send', (e, id, msg) => messenger.send(xuid(id), msgBody(msg)));
+  handle('messages:close',(e,id)=>messenger.closeChat(xuid(id)));
   handle('messages:open', (e, id) => messenger.setOpen(id ? xuid(id) : ''));
   handle('messages:trust', (e, id) => messenger.trust(xuid(id)));
   handle('messages:clear', (e, id) => messenger.clear(xuid(id)));
@@ -257,9 +298,13 @@ function register(ctx) {
   ipcMain.on('tunnel:close', (e, id) => tunnelId(id) && require('./tunnel').close(id));
   ipcMain.on('tunnel:pause', (e, id, on) => tunnelId(id) && require('./tunnel').pause(id, !!on));
   handle('party:takeInvite', () => ctx.takeInvite());
-  handle('cosmetics:takeRedeemLink', () => (ctx.takeRedeem ? ctx.takeRedeem() : ''));
   handle('party:discordAnswer', (e, id, accept) => require('./discord').answer(str(id, 32), !!accept));
-  handle('party:say', (e, msg) => party.say({ text: typeof (msg && msg.text) === 'string' ? msg.text.slice(0, 2000) : '', sticker: typeof (msg && msg.sticker) === 'string' ? msg.sticker.slice(0, 32) : '' }));
+  handle('party:say', (e, msg) => party.say(msgBody(msg)));
+  handle('stickers:list', () => require('./stickers').list());
+  handle('gifs:search', (e, options) => require('./gifs').search(options && typeof options === 'object' ? options : {}));
+  handle('gifs:download', (e, url) => require('./gifs').download(str(url, 2048)));
+  handle('stickers:save', (e, image) => require('./stickers').save(image));
+  handle('stickers:remove', (e, id) => require('./stickers').remove(str(id,24)));
   handle('party:chatLog', () => party.chatLog());
   handle('party:probe', () => party.probeRelays());
   // ICE for voice and the world tunnel: our relay's STUN/TURN, fresh credentials
@@ -270,12 +315,65 @@ function register(ctx) {
   handle('quests:refresh', () => require('./quests').refresh());
   handle('quests:seen', (e, week) => require('./quests').seen(Number(week)));
   handle('quests:pick', (e, week, pick) => require('./quests').pickReward(Number(week), Number(pick)));
+  // the Mods tab (mods.js): Modrinth's catalogue, an installation's mods folder, its modpacks
+  const modId = (v) => { const s = str(v, 64); if (!/^[\w.-]{1,64}$/.test(s)) throw new Error('bad id'); return s; };
+  handle('mods:search', (e, q) => {
+    const o = q && typeof q === 'object' ? q : {};
+    return require('./mods').search({
+      query: str(o.query, 200), type: ['modpack', 'shader', 'resourcepack'].includes(o.type) ? o.type : 'mod', loader: /^[a-z]{0,16}$/.test(o.loader || '') ? o.loader || '' : '',
+      gameVersion: str(o.gameVersion, 32), categories: Array.isArray(o.categories) ? o.categories.slice(0, 6).map((c) => str(c, 32)).filter((c) => /^[a-z0-9-]+$/.test(c)) : [],
+      index: str(o.index, 16), offset: Number(o.offset) || 0, limit: Number(o.limit) || 20,
+      source: ['modrinth', 'curseforge'].includes(o.source) ? o.source : 'all',
+      cursor: o.cursor && typeof o.cursor === 'object' ? Object.fromEntries(['modrinth','curseforge'].map(k => [k, Math.min(100000, Math.max(0, Math.floor(Number(o.cursor[k]) || 0)))])) : null,
+    });
+  });
+  handle('mods:project', (e, id) => require('./mods').project(modId(id)));
+  handle('mods:versions', (e, id, installId) => require('./mods').versions(modId(id), installId ? str(installId, 128) : ''));
+  handle('mods:installed', (e, installId) => require('./mods').installed(str(installId, 128)));
+  handle('mods:install', (e, installId, projectId, versionId) => require('./mods').install(str(installId, 128), modId(projectId), { versionId: versionId ? modId(versionId) : '' }));
+  handle('mods:update', (e, installId, file) => require('./mods').update(str(installId, 128), str(file, 260)));
+  handle('mods:remove', (e, installId, file) => require('./mods').remove(str(installId, 128), str(file, 260)));
+  handle('mods:toggle', (e, installId, file) => require('./mods').toggle(str(installId, 128), str(file, 260)));
+  // no version picked: the newest for the loader and Minecraft chosen on the right (either may be open)
+  handle('mods:installPack', (e, projectId, versionId, filter) => {
+    const f = filter && typeof filter === 'object' ? filter : {};
+    const loader = ['fabric', 'quilt', 'forge', 'neoforge'].includes(f.loader) ? f.loader : '';
+    const gameVersion = /^[\w.-]{1,32}$/.test(String(f.gameVersion || '')) ? String(f.gameVersion) : '';
+    return require('./mods').installPack(modId(projectId), { versionId: versionId ? modId(versionId) : '', loader, gameVersion });
+  });
+  // shader packs (and Iris with the first), a pack of one's own out, someone's .mrpack in
+  handle('mods:shaders', (e, installId) => require('./mods').shaders(str(installId, 128)));
+  handle('mods:installShader', (e, installId, projectId, versionId) => require('./mods').installShader(str(installId, 128), modId(projectId), { versionId: versionId ? modId(versionId) : '' }));
+  handle('mods:removeShader', (e, installId, file) => require('./mods').removeShader(str(installId, 128), str(file, 260)));
+  // resource packs, the same way (resourcepacks/; switched on in the game)
+  handle('mods:resourcePacks', (e, installId) => require('./mods').resourcePacks(str(installId, 128)));
+  handle('mods:installResourcePack', (e, installId, projectId, versionId) => require('./mods').installResourcePack(str(installId, 128), modId(projectId), { versionId: versionId ? modId(versionId) : '' }));
+  handle('mods:removeResourcePack', (e, installId, file) => require('./mods').removeResourcePack(str(installId, 128), str(file, 260)));
+  handle('mods:exportPack', async (e, installId) => {
+    const entry = installs.entryById(str(installId, 128));
+    if (!entry) throw new Error('Установка не найдена.');
+    const safe = String(entry.name).replace(/[\\/:*?"<>|]+/g, '_').trim() || 'modpack';
+    const r = await dialog.showSaveDialog(winOf(e), {
+      title: 'Сохранить сборку', defaultPath: require('path').join(app.getPath('desktop'), `${safe}.mrpack`),
+      filters: [{ name: 'Modrinth modpack', extensions: ['mrpack'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    const file = /\.mrpack$/i.test(r.filePath) ? r.filePath : `${r.filePath}.mrpack`;
+    return require('./mods').exportPack(entry.id, file);
+  });
+  handle('mods:importPack', async (e) => {
+    const r = await dialog.showOpenDialog(winOf(e), { title: 'Открыть сборку', properties: ['openFile'], filters: [{ name: 'Modrinth modpack', extensions: ['mrpack'] }] });
+    if (r.canceled || !r.filePaths || !r.filePaths[0]) return null;
+    return require('./mods').installPackFile(r.filePaths[0]);
+  });
+  handle('mods:cancel', () => require('./mods').cancel());
+  handle('mods:job', () => require('./mods').job());
+  handle('mods:showFile', (e, file) => { if (/\.mrpack$/i.test(String(file || ''))) shell.showItemInFolder(String(file)); return true; });
   handle('profile:get', () => require('./profiles').view());
   handle('profile:setAvatar', (e, data) => require('./profiles').setAvatar(data ? str(data, 12000) : ''));
   handle('profiles:of', (e, xuids, opts) => require('./profiles').of(Array.isArray(xuids) ? xuids.slice(0, 40).map((x) => str(x, 20)) : [], { force: !!(opts && opts.force) }));
   handle('cosmetics:wear', (e, slot, id) => require('./cosmetics').wear(str(slot, 16), id ? str(id, 64) : ''));
   handle('cosmetics:claim', (e, id) => require('./cosmetics').claim(str(id, 64)));
-  handle('cosmetics:redeem', (e, code) => require('./redeem').redeem(str(code, 64)));
   handle('party:network', () => party.networkHints());
   handle('party:emote', (e, id) => party.emote(str(id, 24)));
   handle('party:audio', (e, pkt) => party.audio(pkt && typeof pkt === 'object' ? { s: Number(pkt.s), f: Array.isArray(pkt.f) ? pkt.f : [] } : null));

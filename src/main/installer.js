@@ -271,6 +271,10 @@ function fabricLikeId(entry) {
 }
 
 async function ensureFabricLike(entry, signal) {
+  // an installation made before Quilt was hidden for 26.x: said plainly, not a crash in the game
+  if (entry.loader === 'quilt' && !(await versions.quiltSupports(entry.mcVersion).catch(() => true))) {
+    throw new InstallError(`Quilt пока не поддерживает Minecraft ${entry.mcVersion} — создайте установку с Fabric: моды для Fabric на ней работают.`);
+  }
   const id = fabricLikeId(entry);
   if (fs.existsSync(versionJsonPath(id))) return id;
   const base = entry.loader === 'fabric' ? versions.FABRIC_META : versions.QUILT_META;
@@ -310,6 +314,27 @@ function readInstallProfile(installerFile) {
   return { zip, profile, target };
 }
 
+// What a Forge/NeoForge installer made itself (its version JSON lists them
+// without a download: the patched client above all) and isn't on disk. The
+// installer writes the JSON first and those files last — one stopped half way
+// (cancelled, a mirror timing out) left a JSON that looked installed, and the
+// game died at once ("Could not find .forge_patched_minecraft").
+function missingBuiltLibraries(versionId) {
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(versionJsonPath(versionId), 'utf8'));
+  } catch {
+    return ['(version json)'];
+  }
+  const out = [];
+  for (const lib of data.libraries || []) {
+    if (!allowed(lib)) continue;
+    const art = resolveArtifact(lib);
+    if (art && !art.url && !fs.existsSync(art.file)) out.push(path.basename(art.file));
+  }
+  return out;
+}
+
 function forgeTargetId(entry) {
   const info = forgeInstallerInfo(entry);
   if (!fs.existsSync(info.file)) return '';
@@ -327,7 +352,8 @@ function runProcess(exe, args, { cwd, signal, prefix }) {
     const onData = (d) => {
       const text = d.toString('utf8');
       tail = (tail + text).slice(-4000);
-      for (const line of text.split(/\r?\n/)) if (line.trim()) log.info(`${prefix} ${line}`);
+      // the processors list every class they touch (13 000 lines for 1.20.1): kept out of the console
+      for (const line of text.split(/\r?\n/)) if (line.trim() && !/^\s+\S+\.class$|^Cant Find Class:/.test(line)) log.info(`${prefix} ${line}`);
     };
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
@@ -342,6 +368,42 @@ function runProcess(exe, args, { cwd, signal, prefix }) {
   });
 }
 
+// What a Forge/NeoForge installer would fetch, fetched here first: its
+// libraries (install_profile.json's and its version.json's) eight at a time
+// from the URLs it names, and the game's client jar. The installer goes one
+// file at a time and tries a mirror first for each (maven.creeperhost.net),
+// which on some networks never answers — five seconds lost per library,
+// minutes in all; finding them on disk, it only checks their hashes.
+async function prefetchForInstaller(zip, profile, vanilla, P, signal) {
+  const libs = [...(profile.libraries || [])];
+  const inner = String(profile.json || '/version.json').replace(/^\//, '');
+  const vjson = zip.getEntry(inner);
+  if (vjson) {
+    try { libs.push(...(JSON.parse(zip.readAsText(vjson)).libraries || [])); } catch { /* the installer reads it itself */ }
+  }
+  const libDir = config.dirs.libraries();
+  const seen = new Set();
+  const items = [];
+  for (const lib of libs) {
+    const art = lib && lib.downloads && lib.downloads.artifact;
+    if (!art || !art.url || !art.path || seen.has(art.path)) continue; // no URL: inside the installer, it extracts it
+    seen.add(art.path);
+    items.push({ file: path.join(libDir, art.path), url: art.url, sha1: art.sha1 || '', size: art.size || 0 });
+  }
+  const client = vanilla.downloads && vanilla.downloads.client;
+  if (client) items.push({ file: path.join(config.dirs.versions(), vanilla.id, `${vanilla.id}.jar`), url: client.url, sha1: client.sha1, size: client.size });
+  if (!items.length) return;
+  P.begin('libraries', { total: items.length });
+  try {
+    const got = await downloadMany(items, P, signal, 8);
+    if (got) log.info(`Loader: ${got} of its installer's files fetched ahead (${items.length} wanted).`);
+  } catch (e) {
+    if (e && e.cancelled) throw e;
+    // what didn't come here, the installer fetches itself, as before
+    log.warn(`Loader: fetching ahead stopped (${e.message}) — the installer gets the rest.`);
+  }
+}
+
 async function ensureForgeLike(entry, P, signal) {
   const info = forgeInstallerInfo(entry);
   const name = entry.loader === 'neoforge' ? 'NeoForge' : 'Forge';
@@ -349,7 +411,13 @@ async function ensureForgeLike(entry, P, signal) {
   if (!fs.existsSync(info.file)) await net.download(info.url, info.file, { signal });
   const { zip, profile, target } = readInstallProfile(info.file);
   if (!target) throw new InstallError(`Не удалось определить версию ${name} из установщика.`);
-  if (fs.existsSync(versionJsonPath(target))) return target;
+  if (fs.existsSync(versionJsonPath(target))) {
+    // installed — unless the installer stopped before it built its files: then once more
+    const missing = profile.versionInfo ? [] : missingBuiltLibraries(target);
+    if (!missing.length) return target;
+    log.warn(`${name}: the last install stopped half way (no ${missing.slice(0, 3).join(', ')}) — running the installer again.`);
+    await fsp.rm(versionJsonPath(target), { force: true });
+  }
 
   if (profile.versionInfo) {
     // Pre-1.13 Forge: no headless installer. Its version JSON is inside the
@@ -374,18 +442,29 @@ async function ensureForgeLike(entry, P, signal) {
   // 1.13+: run the installer itself. It needs a Java and insists on a
   // launcher_profiles.json existing in the target folder.
   const vanilla = await ensureVanillaJson(entry.mcVersion, signal);
+  await prefetchForInstaller(zip, profile, vanilla, P, signal);
   const runtime = await resolveJava(entry, vanilla, P, signal);
   const profiles = path.join(config.dirs.game(), 'launcher_profiles.json');
   if (!fs.existsSync(profiles)) await fsp.writeFile(profiles, JSON.stringify({ profiles: {}, selectedProfile: '' }, null, 2));
   P.begin('loader', { extra: { loader: name } });
   const javaExe = runtime.exe.replace(/javaw\.exe$/i, 'java.exe');
-  const res = await runProcess(fs.existsSync(javaExe) ? javaExe : runtime.exe, ['-jar', info.file, '--installClient', config.dirs.game()], {
-    cwd: config.dirs.versions(),
-    signal,
-    prefix: `[${name}]`,
-  });
-  if (res.code !== 0 || !fs.existsSync(versionJsonPath(target))) {
-    throw new InstallError(`Установщик ${name} завершился с ошибкой (код ${res.code}).\n${res.tail.slice(-800)}`);
+  // stopped or failed: the JSON it wrote first goes, so nothing takes it for installed
+  const undo = () => fsp.rm(versionJsonPath(target), { force: true }).catch(() => {});
+  let res;
+  try {
+    res = await runProcess(fs.existsSync(javaExe) ? javaExe : runtime.exe, ['-jar', info.file, '--installClient', config.dirs.game()], {
+      cwd: config.dirs.versions(),
+      signal,
+      prefix: `[${name}]`,
+    });
+  } catch (e) {
+    await undo();
+    throw e;
+  }
+  const missing = res.code === 0 && fs.existsSync(versionJsonPath(target)) ? missingBuiltLibraries(target) : ['(version json)'];
+  if (res.code !== 0 || missing.length) {
+    await undo();
+    throw new InstallError(`Установщик ${name} завершился с ошибкой (код ${res.code}${missing.length && res.code === 0 ? `, нет ${missing.slice(0, 3).join(', ')}` : ''}) — попробуйте ещё раз.\n${res.tail.slice(-800)}`);
   }
   return target;
 }
@@ -517,6 +596,12 @@ async function install(entry, { signal, onProgress, repair = false } = {}) {
 
   P.begin('libraries', { total: libItems.length + nativeItems.length });
   await downloadMany([...libItems, ...nativeItems], P, signal, 8);
+  // everything on the classpath is on disk (a library with no download is a
+  // loader's own build): a missing one is said here, not as a crash in the game
+  const absent = classpath.filter((f) => f !== clientJar && !fs.existsSync(f));
+  if (absent.length) {
+    throw new InstallError(`Не хватает файлов загрузчика: ${absent.slice(0, 3).map((f) => path.basename(f)).join(', ')}${absent.length > 3 ? ` и ещё ${absent.length - 3}` : ''} — нажмите «Проверить файлы» в меню установки или переустановите её.`);
+  }
 
   const nativesDir = path.join(config.dirs.versions(), mc, 'natives');
   await fsp.mkdir(nativesDir, { recursive: true });
@@ -650,7 +735,8 @@ function looksInstalled(entry) {
   if (entry.loader === 'fabric' || entry.loader === 'quilt') return fs.existsSync(versionJsonPath(fabricLikeId(entry)));
   if (entry.loader === 'forge' || entry.loader === 'neoforge') {
     const target = forgeTargetId(entry);
-    return !!target && fs.existsSync(versionJsonPath(target));
+    // (the files its installer builds too: a half install is "Download", not "Play")
+    return !!target && fs.existsSync(versionJsonPath(target)) && !missingBuiltLibraries(target).length;
   }
   return true;
 }
@@ -683,4 +769,4 @@ async function uninstall(entry, remaining, { keepInstance = false } = {}) {
   }
 }
 
-module.exports = { install, looksInstalled, uninstall, collectArgs, allowed, InstallError };
+module.exports = { install, looksInstalled, uninstall, collectArgs, allowed, InstallError, _test: { prefetchForInstaller } };

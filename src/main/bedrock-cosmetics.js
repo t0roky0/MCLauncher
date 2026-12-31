@@ -31,6 +31,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const paths = require('./paths');
+const sealed = require('./sealed');
 const log = require('./log');
 const png = require('./png-rgba');
 
@@ -431,8 +432,8 @@ const json = (v) => Buffer.from(JSON.stringify(v));
 // exactly; scripts/cosmetics writes bedrock.tga), else the PNG.
 function texture(id) {
   const tga = paths.asset('cosmetics', id, 'bedrock.tga');
-  if (fs.existsSync(tga)) return { name: `${id}.tga`, bytes: fs.readFileSync(tga) };
-  return { name: `${id}.png`, bytes: fs.readFileSync(paths.asset('cosmetics', id, 'texture.png')) };
+  if (sealed.exists(tga)) return { name: `${id}.tga`, bytes: sealed.read(tga) };
+  return { name: `${id}.png`, bytes: sealed.read(paths.asset('cosmetics', id, 'texture.png')) };
 }
 
 // Vibrant Visuals reads entity emission from the green channel of a MER
@@ -662,7 +663,7 @@ function staticKey(bedrock, cat) {
     h.update(`${id}:${cat.get(id).slot}\n`);
     for (const f of [`${id}.geo.json`, 'texture.png', 'bedrock.tga', `${id}.animation.json`]) {
       const p = paths.asset('cosmetics', id, f);
-      if (fs.existsSync(p)) h.update(fs.readFileSync(p));
+      if (sealed.exists(p)) h.update(sealed.read(p));
     }
   }
   return h.digest('hex').slice(0, 16);

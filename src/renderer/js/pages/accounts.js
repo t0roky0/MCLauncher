@@ -1,6 +1,7 @@
 // Profile: the account's card the way a friend sees it — its picture (the
 // skin's face, or a picture of one's own), the name it plays Java under
-// (changed right there), the hours and where, its items — and the accounts on
+// (changed right there), the player as dressed now (skin, cape, cosmetics,
+// turning slowly), the hours and where, its items — and the accounts on
 // this PC: switch, sign in another (Microsoft / Xbox only: an account keeps
 // its cosmetics and coins), sign out.
 import { h, swap, bag } from '../dom.js';
@@ -9,7 +10,7 @@ import { icon } from '../icons.js';
 import { api, store, onEvent } from '../core.js';
 import { button, toast, spinner, confirmDialog, showMenu } from '../ui.js';
 import { currentAppearance } from '../appearance.js';
-import { skinFace, STEVE } from '../skin3d.js';
+import { skinFace, SkinStage, STEVE } from '../skin3d.js';
 import { statTiles, serverList, itemGrid, playingChip } from '../profile-card.js';
 
 const NICK = /^[A-Za-z0-9_]{3,16}$/;
@@ -47,6 +48,44 @@ export function mount(root, params, { go }) {
   let editing = false;
 
   const hero = h('div.pf-hero');
+  // the player as dressed: one stage for the page's life (the hero is redrawn round it)
+  const figCanvas = h('canvas');
+  const figure = h('div.pf-figure', { 'data-tip': ru() ? 'Так тебя видят в игре' : 'How others see you in game' }, figCanvas);
+  let stage = null;
+  let dressed = '';
+  async function dress() {
+    const a = active();
+    if (!a) return;
+    if (!stage) {
+      // a small figure turning by itself (30 frames a second is plenty; while
+      // dragged, every frame): the mouse turns it, let go — it turns on again.
+      // No zoom: the wheel scrolls the page
+      stage = new SkinStage(figCanvas, { width: 170, height: 230, fps: 30 });
+      stage.setAnimation('idle');
+      stage.setAutoRotate(true);
+      stage.viewer.autoRotateSpeed = 0.55;
+      const controls = stage.viewer.controls;
+      controls.enableZoom = false;
+      controls.enablePan = false;
+      controls.addEventListener('start', () => stage.setAutoRotate(false));
+      controls.addEventListener('end', () => stage.setAutoRotate(true));
+      life.add(() => stage.dispose());
+    }
+    const look = await currentAppearance(a).catch(() => ({ url: STEVE, model: 'classic', cape: '' }));
+    const ids = Object.values((cosmetics && cosmetics.worn) || {}).filter(Boolean);
+    const sig = [a.id, look.url, look.model, look.cape, ...ids].join('|');
+    if (sig === dressed) return;
+    dressed = sig;
+    try {
+      await stage.setSkin(look.url, look.model);
+      await stage.setCape(look.cape || '');
+      await stage.setCosmetics(ids);
+      figure.classList.add('ready');
+    } catch { /* the next change tries again */ }
+  }
+  const onSkin = () => { dressed = ''; dress(); };
+  window.addEventListener('mcl:skin-changed', onSkin);
+  life.add(() => window.removeEventListener('mcl:skin-changed', onSkin));
   const statsBox = h('div');
   const serversCard = h('div.card.pf-card');
   const itemsCard = h('div.card.pf-card');
@@ -162,6 +201,7 @@ export function mount(root, params, { go }) {
         h('div.pf-sub', a.gamertag ? h('span', `Xbox: ${a.gamertag}`) : null, a.gamertag ? h('span.dot', '·') : null, h('span', licence)),
         h('div.pf-chips', playingChip(profile && profile.playing), a.needsLogin ? h('span.chip.warn', t('accounts.needsLogin')) : null),
       ),
+      figure,
       h('div.pf-hero-side',
         button(ru() ? 'Скины и плащи' : 'Skins & capes', { icon: 'hanger', cls: 'btn-sm', onClick: () => go('skins') }),
         a.needsLogin ? button(t('accounts.relogin'), { variant: 'primary', cls: 'btn-sm', onClick: () => signIn() }) : null),
@@ -246,6 +286,7 @@ export function mount(root, params, { go }) {
       toast(e.message, { kind: 'error' });
     }
     if (!editing) render();
+    dress();
   }
 
   life.add(store.on('config', () => load()));
@@ -257,6 +298,7 @@ export function mount(root, params, { go }) {
   life.add(onEvent('cosmetics:changed', (v) => {
     cosmetics = v;
     if (!editing) render();
+    dress();
   }));
   render();
   load();

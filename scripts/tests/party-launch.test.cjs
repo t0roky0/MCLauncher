@@ -45,7 +45,7 @@ function launcher(net, { ready = true } = {}) {
     './mqtt': net, './log': { info() {}, warn() {} } };
   const party = load('party.js', deps);
   const entry = { id: 'java', name: 'Minecraft', mcVersion: '26.3', loader: 'vanilla' };
-  const calls = [], redirects = [], messages = [], listeners = [], gameListeners = [];
+  const calls = [], redirects = [], messages = [], notices = [], listeners = [], gameListeners = [];
   let running = false;
   const installs = {
     listForUi: () => [entry], entryById: id => id === entry.id ? entry : null,
@@ -57,8 +57,8 @@ function launcher(net, { ready = true } = {}) {
   const game = { isRunning: () => running, connectToServer: (id, server) => redirects.push({ id, server }), onEvent: fn => gameListeners.push(fn) };
   const controller = load('party-game.js', { ...deps, './party': party, './installs': installs,
     './game': game, './tunnel': tunnel, './bedrock': { cached: () => ({ installed: true }) } });
-  controller.init({ send: (type, payload) => messages.push({ type, payload }) });
-  return { party, controller, calls, redirects, messages, installs, gameListeners,
+  controller.init({ send: (type, payload) => messages.push({ type, payload }), notify: (...args) => notices.push(args) });
+  return { party, controller, calls, redirects, messages, notices, installs, gameListeners,
     emit(type, data = {}) { for (const fn of gameListeners) fn(type, { pid: 123, installId: 'java', ...data }); },
     finish() { ready = true; for (const fn of listeners) fn('done', { id: 'java', action: 'verify' }); } };
 }
@@ -105,6 +105,9 @@ test('world tile starts host and friend together, friend joins through the tunne
   assert.equal(host.calls[0].opts.partyHost, true);
   assert.equal(guest.calls[0].opts.server, '', 'friend waits in the menu');
   host.emit('partyWorld', { port: 40000 });
+  await until(() => guest.controller.pendingWorld(), 'world invitation received');
+  assert.equal(guest.messages.some(m => m.type === 'tunnel:join' && m.payload.leaderId), false, 'no tunnel before consent');
+  await guest.notices.at(-1)[3].actions[0].onClick();
   await until(() => guest.messages.some(m => m.type === 'tunnel:join' && m.payload.leaderId), 'friend connects to tunnel');
   await guest.controller.tunnelReady();
   await guest.controller.tunnelReady();
@@ -156,9 +159,11 @@ test('members cannot bypass the leader through a tile, solo launches and verific
   assert.equal(host.calls[0].opts.world, 'Solo World');
 });
 
-test('opening a world inside Minecraft connects friends without a launcher world selection', async t => {
+test('opening a world inside Minecraft invites friends; acceptance connects without a launcher world selection', async t => {
   const { host, guest } = await pair(t);
   host.emit('partyWorld', { port: 40001 });
+  await until(() => guest.controller.pendingWorld(), 'world invitation received');
+  guest.controller.acceptWorld();
   await until(() => guest.messages.some(m => m.type === 'tunnel:join' && m.payload.leaderId), 'tunnel requested');
   await guest.controller.tunnelReady();
   assert.equal(guest.calls.length, 1);
@@ -167,6 +172,7 @@ test('opening a world inside Minecraft connects friends without a launcher world
   await until(() => guest.party.state().destination === null, 'old world closed');
   host.emit('partyWorld', { port: 40002 });
   await until(() => guest.party.state().destination?.id === '3', 'next world received');
+  guest.controller.acceptWorld();
   await guest.controller.tunnelReady();
   assert.equal(guest.calls.length, 1, 'no second Minecraft process');
   assert.equal(guest.redirects.length, 1, 'running game redirected');
@@ -191,6 +197,8 @@ test('a member joining an existing world receives the current destination', asyn
   const late = launcher(net);
   t.after(() => late.party.leave());
   await late.party.join(host.party.state().code, { name: 'Late' });
+  await until(() => late.controller.pendingWorld(), 'late member invited');
+  late.controller.acceptWorld();
   await until(() => late.messages.some(m => m.type === 'tunnel:join' && m.payload.leaderId), 'late member tunnels');
   await late.controller.tunnelReady();
   assert.equal(late.calls.length, 1);
@@ -199,9 +207,52 @@ test('a member joining an existing world receives the current destination', asyn
 test('leaving while a world download runs cancels pending automatic entry', async t => {
   const { host, guest } = await pair(t, { ready: false });
   host.emit('partyWorld', { port: 40001 });
+  await until(() => guest.controller.pendingWorld(), 'invited before download');
+  guest.controller.acceptWorld();
   await until(() => guest.calls.length === 1, 'download started');
   guest.party.leave();
   guest.finish();
   await guest.controller.tunnelReady();
   assert.equal(guest.calls.length, 1);
+});
+
+test('declining, leaving and changing worlds invalidate old overlay actions', async t => {
+  const { host, guest } = await pair(t);
+  host.emit('partyWorld', { port: 40001 });
+  await until(() => guest.notices.length === 1, 'first invitation');
+  const first = guest.notices[0][3];
+  assert.equal(first.valid(), true);
+  first.actions[1].onClick();
+  assert.equal(guest.controller.pendingWorld(), null);
+  assert.equal(first.valid(), false);
+  assert.equal(guest.calls.length, 0);
+  host.emit('partyWorld', { port: 40002 });
+  await until(() => guest.notices.length === 2, 'second invitation');
+  assert.throws(() => first.actions[0].onClick(), /недоступно/);
+  const second = guest.notices[1][3];
+  host.emit('partyIdle');
+  await until(() => !second.valid(), 'world closed');
+  assert.throws(() => second.actions[0].onClick(), /недоступно/);
+  host.emit('partyWorld', { port: 40003 });
+  await until(() => guest.notices.length === 3, 'third invitation');
+  const third = guest.notices[2][3];
+  guest.party.leave();
+  assert.equal(third.valid(), false);
+  assert.throws(() => third.actions[0].onClick(), /недоступно/);
+  assert.equal(guest.calls.length, 0);
+});
+
+test('a failed world launch remains available to retry from the overlay', async t => {
+  const { host, guest } = await pair(t, { ready: false });
+  host.emit('partyWorld', { port: 40001 });
+  await until(() => guest.notices.length === 1, 'invitation');
+  const notice = guest.notices[0][3];
+  const start = guest.installs.start;
+  guest.installs.start = () => { throw new Error('disk full'); };
+  assert.throws(() => notice.actions[0].onClick(), /disk full/);
+  assert.equal(notice.valid(), true);
+  guest.installs.start = start;
+  notice.actions[0].onClick();
+  assert.equal(guest.calls.length, 1);
+  assert.equal(notice.valid(), false);
 });

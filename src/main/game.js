@@ -17,6 +17,7 @@ const config = require('./config');
 const installer = require('./installer');
 const native = require('./native');
 const gameSkins = require('./game-skins');
+const tuning = require('./tuning');
 const log = require('./log');
 
 // Opened for every modern JVM, as v1 did: mods and Netty-based voice chat
@@ -99,8 +100,21 @@ function buildCommand(entry, spec, session, opts) {
     quickPlayRealms: '',
   };
 
-  const ram = Number(entry.ramMb) || Number(cfg.ramMb) || 2048;
-  const userJvm = splitArgs(entry.jvmArgs || cfg.jvmArgs);
+  // memory and the collector picked for this installation (tuning.js), unless set by hand:
+  // a RAM of its own, or the global slider with "automatically" off
+  const auto = cfg.autoMemory !== false && !Number(entry.ramMb);
+  const tuned = auto
+    ? tuning.tune({ totalMb: require('os').totalmem() / 1048576, cores: cpuThreads, gameDir: spec.gameDir, loader: entry.loader,
+      mcVersion: entry.mcVersion, javaMajor: spec.javaMajor, boostMb: tuning.boostFor(entry.id) })
+    : null;
+  const ram = Number(entry.ramMb) || (tuned ? tuned.ramMb : Number(cfg.ramMb)) || 2048;
+  let userJvm = splitArgs(entry.jvmArgs || cfg.jvmArgs);
+  // the collector flags we ship give way to the tuned ones; a player's own stay
+  if (tuned && !entry.jvmArgs && String(cfg.jvmArgs || '').trim() === config.DEFAULT_JVM_ARGS) userJvm = tuned.gc;
+  if (tuned) {
+    log.info(`Memory ${Math.round(ram / 102.4) / 10} GB, ${userJvm === tuned.gc ? tuned.collector : 'own'} collector — picked for ${tuned.mods} mod(s)` +
+      `${tuned.shaders ? `, ${tuned.shaders} shader pack(s)` : ''}${tuned.boostMb ? `, +${tuned.boostMb / 1024} GB after running out of memory` : ''}.`);
+  }
   const jvm = [];
   if (!userJvm.some((a) => a.startsWith('-Xmx'))) jvm.push(`-Xmx${ram}M`);
   jvm.push(...userJvm);
@@ -204,7 +218,10 @@ async function launch(entry, spec, session, opts = {}) {
     cwd: spec.gameDir,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, _JAVA_OPTIONS: undefined },
+    // Minecraft 26.x makes its window with SDL: fullscreen, SDL keeps the game's window
+    // over every other (the overlay hid under it) and minimizes it when it loses the
+    // focus (the overlay's menu opening took the game away) — neither, then
+    env: { ...process.env, _JAVA_OPTIONS: undefined, SDL_WINDOW_ALLOW_TOPMOST: '0', SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS: '0' },
   });
   const startedAt = Date.now();
 
@@ -288,6 +305,13 @@ async function launch(entry, spec, session, opts = {}) {
     // the next start) or one too old for this version
     const jvmLine = crashed && playedMs < 15000 ? (s.lastErr || []).find((l) => JAVA_BOOT.test(l)) : '';
     if (jvmLine) log.error(`Java didn't start: ${jvmLine.trim()}`);
+    // out of memory: a gigabyte more next time (when the launcher picks the memory)
+    if (crashed && config.get().autoMemory !== false && !Number(entry.ramMb)) {
+      let text = (s.lastErr || []).join('\n');
+      if (crashReport) text += '\n' + (await fsp.readFile(crashReport, 'utf8').catch(() => ''));
+      const boost = tuning.learn(entry.id, text);
+      if (boost) log.warn(`The game ran out of memory — the next launch of this installation gets ${boost / 1024} GB more.`);
+    }
     log[crashed ? 'error' : 'info'](
       `Game exited with code ${code} after ${Math.round(playedMs / 1000)} s${crashed ? ' — crash' : ''}${crashReport ? ` (${crashReport})` : ''}.`,
     );

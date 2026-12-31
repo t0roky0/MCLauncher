@@ -147,6 +147,20 @@ async function xstsAuthorize(xblToken, relyingParty) {
   };
 }
 
+// The social token (xboxlive.com: the XUID, friends, our server's session): a
+// second try after a moment — one hiccup here left a signed-in account
+// without its XUID, so with no friends, quests or coins until signed in again.
+// A refusal (no Xbox profile, a child account…) is final.
+async function xboxSocial(xblToken) {
+  try {
+    return await xstsAuthorize(xblToken, RP_XBOX);
+  } catch (e) {
+    if (e instanceof AuthError) throw e;
+    await new Promise((r) => setTimeout(r, 1500));
+    return xstsAuthorize(xblToken, RP_XBOX);
+  }
+}
+
 async function minecraftLogin(xsts) {
   const r = await net.postJson(MC_LOGIN_URL, { identityToken: `XBL3.0 x=${xsts.uhs};${xsts.token}` }, { retries: 3 });
   return { token: r.access_token, exp: Date.now() + (Number(r.expires_in) || 86400) * 1000 };
@@ -168,7 +182,7 @@ async function minecraftProfile(mcToken) {
 // down the profile request decides alone, as before.
 async function editions(mcToken) {
   try {
-    const r = await net.getJson(MC_ENTITLEMENTS_URL, { headers: { Authorization: `Bearer ${mcToken}` }, retries: 1 });
+    const r = await net.getJson(MC_ENTITLEMENTS_URL, { headers: { Authorization: `Bearer ${mcToken}` }, retries: 2 });
     const names = (Array.isArray(r.items) ? r.items : []).map((i) => String((i && i.name) || ''));
     return {
       known: true,
@@ -320,7 +334,7 @@ async function completeLogin(tokens) {
 
   const [mcXsts, xboxXsts] = await Promise.all([
     xstsAuthorize(xbl.token, RP_MINECRAFT),
-    xstsAuthorize(xbl.token, RP_XBOX).catch((e) => {
+    xboxSocial(xbl.token).catch((e) => {
       log.warn(`Xbox social token unavailable: ${e.message}`);
       return null;
     }),
@@ -332,10 +346,19 @@ async function completeLogin(tokens) {
   const owned = await editions(mc.token);
   let profile = null;
   try {
-    profile = await minecraftProfile(mc.token);
+    profile = await minecraftProfile(mc.token).catch(async (e) => {
+      // Java on the account and still "no profile": right after a sign-in that's
+      // sometimes only the profile service catching up — once more in a moment
+      if (e.code !== 'noprofile' || !(owned.known && owned.java)) throw e;
+      await new Promise((r) => setTimeout(r, 2000));
+      return minecraftProfile(mc.token);
+    });
   } catch (e) {
-    // no Java profile: either Java without a name yet, or no Java at all
-    if (e.code !== 'noprofile' || owned.java) throw e;
+    // no Java profile: either Java without a name yet, or no Java at all — and
+    // with the store's list out of reach, no Java (it said "no profile" for
+    // Bedrock-only accounts whenever that list didn't answer)
+    if (e.code !== 'noprofile' || (owned.known && owned.java)) throw e;
+    if (!owned.known) log.warn('Sign-in: no Java profile and the store list out of reach — taken as no Java.');
   }
   if (!profile) {
     if (!xboxXsts) throw new AuthError('На этом аккаунте нет Minecraft: Java Edition, а профиль Xbox сейчас недоступен — попробуйте ещё раз.', 'nogame');
@@ -358,6 +381,8 @@ async function completeLogin(tokens) {
   config.setSecrets(id, secrets);
   config.mutate(() => {}); // persist + notify, now that the vault exists
   log.info(`Signed in as ${profile.name} (${uuid})${xboxXsts ? `, Xbox: ${xboxXsts.gamertag}` : ''}.`);
+  // Xbox didn't give the XUID this time: asked again in a while (repairXuids)
+  if (!xboxXsts) setTimeout(() => repairXuids(), 20000);
   return config.publicAccount(config.get().accounts.find((a) => a.id === id));
 }
 
@@ -470,6 +495,20 @@ function xboxAuth(id) {
   });
 }
 
+// Microsoft accounts signed in while Xbox didn't give their XUID: asked for it
+// now (at the start, and a while after such a sign-in) — xboxAuth writes it in.
+// Until then the account has no friends, quests or coins of its own.
+async function repairXuids() {
+  for (const acc of config.get().accounts.filter((a) => a.type === 'msa' && !a.xuid && !a.needsLogin)) {
+    try {
+      const { xuid } = await xboxAuth(acc.id);
+      if (xuid) log.info(`Xbox: ${acc.name}'s XUID found again.`);
+    } catch (e) {
+      log.info(`Xbox: ${acc.name}'s XUID still unknown (${e.message}).`);
+    }
+  }
+}
+
 // ---- accounts ---------------------------------------------------------------
 
 function activeAccount() {
@@ -546,6 +585,7 @@ module.exports = {
   minecraftToken,
   xboxAuth,
   minecraftProfile,
+  repairXuids,
   activeAccount,
   selectAccount,
   removeAccount,

@@ -77,7 +77,7 @@ export function mount(root, params, { go }) {
   const ruUi = () => store.get('config')?.language !== 'en';
   async function launcherProfile(xuid, force = false) {
     const had = launcherProfiles.get(xuid);
-    if (had && (had.state === 'loading' || (!force && had.state !== 'error' && Date.now() - had.at < 60000))) return;
+    if (had && (had.state === 'loading' || (!force && Date.now() - had.at < 60000))) return;
     launcherProfiles.set(xuid, { state: 'loading', p: had && had.p, at: Date.now() });
     if (selectedXuid === xuid && mode === 'profile' && had) renderDetail();
     let next;

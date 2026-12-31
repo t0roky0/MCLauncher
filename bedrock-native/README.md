@@ -7,13 +7,16 @@ audio remain in the launcher's existing voice implementation.
 
 ## Current verification status
 
-The adapter targets the exact x64 package `Microsoft.MinecraftUWP 1.26.5203.0`.
+The adapter knows the x64 packages `Microsoft.MinecraftUWP 1.26.5203.0` and
+`1.26.6301.0` (tools/bedrock/FINDINGS.md); on other 1.26+ packages it looks for
+the same objects by what they hold, reading only.
 It compiles with MSVC 2022. Automated tests cover telemetry validation, mutual
 player discovery, distance, dimensions, stale samples and independent party voice.
-Live game reading has NOT yet been verified: the Codex process received Windows
-error 5 when opening the running game. Do not describe this build as verified
-in-game until a user-session test produces valid world samples and a two-player
-voice test succeeds.
+On 2026-12-28, read-only probes in the running 1.26.7101.0 game confirmed the
+new platform chain, client map, world, roster and local actor fields (see FINDINGS).
+Module 0.6.1 adds bounded root discovery and accepts the new plain accessor
+prologue. The new DLL still needs an installed-build game restart test; probes
+do not verify the complete telemetry/quest/cosmetics path or two-player voice.
 
 ## Data path
 
@@ -45,9 +48,11 @@ The launcher automatically stages the module shipped with its installed version.
 The manifest hash isolates each module revision, and an already loaded older DLL
 requires restarting Minecraft. No loaded file is overwritten or blindly unloaded.
 
-A new Bedrock patch needs a reviewed adapter and an exact package allowlist update.
-This is not an automatic address finder: old offsets are never applied to an unknown
-package. Independent remote DLL distribution is not configured; a real owner-controlled
+A new 1.26+ patch first uses bounded discovery of the platform root, unique client,
+world and actor fields. Validated layouts are cached per package version, with a
+root-schema version so older incomplete caches are rediscovered. Discovery stops
+when objects cannot be validated; unsupported layouts still need an adapter update.
+Independent remote DLL distribution is not configured; a real owner-controlled
 release endpoint and signature-verification key are required before enabling it.
 Manifest hashes provide bundled-file consistency, not a remote publisher signature.
 

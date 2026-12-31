@@ -26,7 +26,8 @@ export function mount(root, params, { go }) {
   const state = {
     name: editing ? editing.name : '',
     iconId: editing && BLOCK_IDS.includes(editing.iconId) ? editing.iconId : 'grass',
-    loader: editing ? editing.loader : 'vanilla',
+    // a new pack from the Mods tab comes with its loader picked
+    loader: editing ? editing.loader : ['fabric', 'quilt', 'forge', 'neoforge'].includes(params && params.loader) ? params.loader : 'vanilla',
     mcVersion: editing ? editing.mcVersion : '',
     loaderVersion: editing ? editing.loaderVersion : '',
     ramMb: editing ? editing.ramMb || 0 : 0,
@@ -216,7 +217,7 @@ export function mount(root, params, { go }) {
     h('div.collapsible-head', icon('right'), t('install.advanced')),
     h(
       'div.collapsible-body',
-      field(t('install.ram'), ramSlider, t('install.ramDefault', { v: formatMb(cfg.ramMb || 2048) })),
+      field(t('install.ram'), ramSlider, cfg.autoMemory !== false ? t('install.ramAuto') : t('install.ramDefault', { v: formatMb(cfg.ramMb || 2048) })),
       field(t('install.jvm'), jvmInput),
       field(t('install.java'), h('div.row', h('div.grow', javaInput), javaBrowse)),
     ),

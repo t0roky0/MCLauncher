@@ -1,5 +1,6 @@
 package mclauncher.agent;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -125,10 +126,12 @@ final class Comfort {
     throw new IllegalStateException("mcl$" + name + " missing");
   }
 
-  /** About every frame, on the game's thread. */
-  static void start() {
+  /** About every frame, on the game's thread. `data`: the launcher's file (the overlay's flag is next to it). */
+  static void start(File data) {
     if (started) return;
     started = true;
+    File dir = data.getAbsoluteFile().getParentFile();
+    if (dir != null) menuFlag = new File(dir, "overlay-menu");
     Thread t = new Thread(() -> {
       while (true) {
         try {
@@ -152,7 +155,14 @@ final class Comfort {
   }
 
   private static void frame(Object mc) throws Exception {
-    Object options = get(mc, "client.options", "options");
+    // first: it needs none of the game's own names (1.13–1.21 under any mappings)
+    if (!broken.containsKey("fullscreen")) {
+      try { fullscreen(mc); } catch (Throwable e) { off("fullscreen", e); }
+    }
+    if (broken.containsKey("options")) return;
+    Object options;
+    try { options = get(mc, "client.options", "options"); }
+    catch (NoSuchFieldException e) { off("options", e); return; }
     if (options == null) return;
     Object screen = screen(mc);
     Object player = get(mc, "client.player", "player");
@@ -249,6 +259,51 @@ final class Comfort {
     Method setDown = key.getClass().getMethod(PartyBridge.setting("keyMapping.setDown", "setDown"), boolean.class);
     setDown.invoke(key, want);
     sprintHeld = want;
+  }
+
+  // ---- fullscreen in the GLFW games (1.13–1.21): the overlay's menu opens over it ----
+  // GLFW minimizes a fullscreen window the moment it loses the focus — to the
+  // overlay's menu too, so the game went from under the menu (and the menu,
+  // with no game left, closed). Its auto-iconify is off, then, and done here
+  // instead for everything else (alt-tab, a click on another app): the window
+  // goes down a moment after it lost the focus, unless the launcher's menu is
+  // what has it (its flag file next to ours, kept fresh while it's open).
+  // 26.x makes its window with SDL (no GLFW at all): nothing to do there.
+  private static final int GLFW_FOCUSED = 0x20001, GLFW_ICONIFIED = 0x20002, GLFW_AUTO_ICONIFY = 0x20006;
+  private static File menuFlag;
+  private static long glfwWindow;
+  private static Method windowAttrib, windowMonitor, iconify;
+  private static long awaySince;
+
+  private static void fullscreen(Object mc) throws Exception {
+    if (glfwWindow == 0) {
+      Class<?> glfw;
+      try { glfw = Class.forName("org.lwjgl.glfw.GLFW", true, mc.getClass().getClassLoader()); }
+      catch (ClassNotFoundException sdl) { broken.put("fullscreen", true); return; }
+      long window = (Long) glfw.getMethod("glfwGetCurrentContext").invoke(null);
+      if (window == 0) { broken.put("fullscreen", true); return; }
+      glfw.getMethod("glfwSetWindowAttrib", long.class, int.class, int.class).invoke(null, window, GLFW_AUTO_ICONIFY, 0);
+      windowAttrib = glfw.getMethod("glfwGetWindowAttrib", long.class, int.class);
+      windowMonitor = glfw.getMethod("glfwGetWindowMonitor", long.class);
+      iconify = glfw.getMethod("glfwIconifyWindow", long.class);
+      glfwWindow = window;
+    }
+    boolean away = (Integer) windowAttrib.invoke(null, glfwWindow, GLFW_FOCUSED) == 0
+        && (Long) windowMonitor.invoke(null, glfwWindow) != 0
+        && (Integer) windowAttrib.invoke(null, glfwWindow, GLFW_ICONIFIED) == 0
+        && !menuOpen();
+    long now = System.nanoTime();
+    if (!away) awaySince = 0;
+    else if (awaySince == 0) awaySince = now;
+    else if (now - awaySince > 500000000L) {
+      iconify.invoke(null, glfwWindow);
+      awaySince = 0;
+    }
+  }
+
+  /** The overlay's menu is open: its flag, touched every second while it is (an old one: a launcher that went away). */
+  private static boolean menuOpen() {
+    return menuFlag != null && System.currentTimeMillis() - menuFlag.lastModified() < 3000;
   }
 
   // ---- the game's pieces ----

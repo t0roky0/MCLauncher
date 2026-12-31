@@ -46,7 +46,8 @@ export function autoTheme(d = new Date()) {
   if (md >= 1220 || md <= 110) return 'snow';
   if (md >= 207 && md <= 215) return 'hearts';
   if (md >= 301 && md <= 310) return 'petals';
-  if (md >= 1025 && md <= 1102) return 'halloween';
+  // Halloween's lobby ends with Halloween itself (31 October), as the event does at midnight
+  if (md >= 1025 && md <= 1031) return 'halloween';
   if (m === 12 || m <= 2) return 'snow';
   if (m <= 5) return 'petals';
   if (m <= 8) return 'fireflies';

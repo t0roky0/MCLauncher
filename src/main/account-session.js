@@ -46,7 +46,7 @@ async function login(acc) {
 
 // The session for an account (cached; a fresh one when it's a day from its end)
 async function forAccount(acc) {
-  if (!hasXbox(acc)) return null;
+  if (!hasXbox(acc) || !SECURE.length) return null;
   const s = sessions.get(acc.id);
   if (s && s.session && s.session.exp * 1000 > Date.now() + 86400000) return s;
   if (!pending.has(acc.id)) pending.set(acc.id, login(acc).catch((e) => { log.info(`Account session: ${e.message}`); return null; }).finally(() => pending.delete(acc.id)));

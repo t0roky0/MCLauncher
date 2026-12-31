@@ -5,7 +5,13 @@ native/build/
 bedrock-native/build/
 recorder-native/build/
 agent/out/
+build-sealed/
+agent/classes/
+**/__pycache__/
 *.log
 *.pfx
 *.pem
+*.p12
+*.key
 .env
+.env.*

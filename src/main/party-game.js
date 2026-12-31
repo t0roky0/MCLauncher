@@ -25,6 +25,8 @@ const log = require('./log');
 
 let send = () => {};
 let notify = () => {};
+let show = () => {};
+let invite = null; // a member: the leader's world, waiting for our "yes"
 let ru = () => true;
 let current = null; // { round, plan, entryId }
 let leaderEntry = ''; // the leader's own installation for this round
@@ -192,15 +194,59 @@ function receiveFollow(destination) {
   waitingWorld = null;
   send('tunnel:join', { leaderId: '' });
   tunnel.stop();
+  setInvite(null);
   if (!destination || !party.state().active || party.state().leader) return;
+  // a world: only after a "yes"; a server: straight after the leader, as before
+  if (destination.plan.mode !== 'world') return joinDestination(destination);
+  setInvite(destination);
+  const { leader, world } = pendingWorld();
+  const text = ru() ? `${leader} приглашает в мир «${world}»` : `${leader} invites you to "${world}"`;
+  const accept = () => acceptWorld(destination.id);
+  notify(ru() ? 'Приглашение в мир' : 'World invite', text, accept, {
+    icon: 'mail', kind: 'invite', key: 'party-world', ms: 12000,
+    valid: () => invite === destination && party.state().active && !party.state().leader,
+    actions: [
+      { label: ru() ? 'Войти в мир' : 'Join world', onClick: accept },
+      { label: ru() ? 'Отклонить' : 'Decline', onClick: () => { if (invite === destination) setInvite(null); } },
+    ],
+  });
+}
+
+function pendingWorld() {
+  if (!invite) return null;
+  const leader = (party.state().members || []).find((m) => m.leader);
+  return { id: invite.id, world: invite.plan.worldName, leader: leader ? leader.name : '' };
+}
+
+function setInvite(destination) {
+  if (!destination && !invite) return;
+  invite = destination;
+  send('party:worldInvite', pendingWorld());
+}
+
+// From the pop-up, or later from the Play button: the invitation still
+// waiting, else wherever the leader is now (we closed the game, missed it).
+function acceptWorld(id) {
+  if (id !== undefined && invite?.id !== id) throw new Error(ru() ? 'Приглашение уже недоступно.' : 'This invitation is no longer available.');
+  const destination = invite || party.state().destination;
+  if (!destination || !party.state().active || party.state().leader) return false;
+  joinDestination(destination, true);
+  setInvite(null);
+  return true;
+}
+
+function joinDestination(destination, reportError = false) {
   try {
     const entry = entryFor(destination.plan);
     following = { ...destination, entryId: entry.id, dispatched: false };
-    resumeFollow();
-  } catch (e) { send('toast', { kind: 'error', text: e.message }); }
+    resumeFollow(reportError);
+  } catch (e) {
+    if (reportError) throw e;
+    send('toast', { kind: 'error', text: e.message });
+  }
 }
 
-function resumeFollow() {
+function resumeFollow(reportError = false) {
   const f = following;
   if (!f || f.dispatched || !party.state().active || party.state().leader) return;
   try {
@@ -223,11 +269,12 @@ function resumeFollow() {
     }
   } catch (e) {
     if (following === f) following = null;
+    if (reportError) throw e;
     send('toast', { kind: 'error', text: e.message });
   }
 }
 
-function destinationFromGame(p, mode) {
+async function destinationFromGame(p, mode) {
   const s = party.state();
   if (!s.active || !s.leader) return;
   const entry = installs.entryById(p.installId);
@@ -246,9 +293,11 @@ function destinationFromGame(p, mode) {
     send('tunnel:host', { open: false });
     tunnel.stop();
   }
+  const worldName = mode === 'world' ? (await require('./worlds').openWorldName(entry.id)) || (ru() ? 'Мир лидера' : 'Leader’s world') : '';
+  if (observed !== key || !party.state().leader) return; // left it meanwhile
   party.follow({ edition: 'java', installName: entry.name, mcVersion: entry.mcVersion,
     loader: entry.loader, loaderVersion: entry.loaderVersion || '', mode, follow: true,
-    server: mode === 'server' ? p.server : '', worldName: mode === 'world' ? (ru() ? 'Мир лидера' : 'Leader’s world') : '',
+    server: mode === 'server' ? p.server : '', worldName,
   });
   log.info(`Party follows leader: ${mode === 'world' ? `world on port ${p.port}` : p.server}.`);
 }
@@ -346,6 +395,7 @@ party.onEvent((type, p) => {
     partyPid = 0;
     memberAt = null;
     pendingStart = null;
+    setInvite(null);
     tunnel.stop();
   }
 });
@@ -354,10 +404,13 @@ module.exports = {
   init(o) {
     send = o.send;
     notify = o.notify || notify;
+    show = o.show || show;
     ru = () => config.get().language !== 'en';
   },
   play,
   startFromUi,
+  pendingWorld,
+  acceptWorld,
   tunnelReady,
   retryTunnel() {
     const state = party.state();

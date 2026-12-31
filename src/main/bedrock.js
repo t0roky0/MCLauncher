@@ -313,18 +313,30 @@ function javaIcon(address) {
   return javaIcons.get(host);
 }
 
-// RakNet's unconnected ping — what the server list in the game sends.
+// RakNet's unconnected ping — what the server list in the game sends. It's
+// UDP: one lost packet made a server "offline" (a slow or lossy line, a VPN),
+// so it goes three times, the address looked up first; the pong carries the
+// ping's own time back, so the latency is that packet's (no DNS in it).
 const MAGIC = Buffer.from('00ffff00fefefefefdfdfdfd12345678', 'hex');
+const PING_AGAIN = [700, 1500];
 
-function ping(address, timeout = 2500) {
+async function ping(address, timeout = 3500) {
   const { host, port } = splitHostPort(address);
+  let ip;
+  try {
+    ip = (await require('dns').promises.lookup(host, { family: 4 })).address;
+  } catch {
+    return { online: false };
+  }
   return new Promise((resolve) => {
     const sock = dgram.createSocket('udp4');
+    const timers = [];
+    const first = Date.now();
     let done = false;
     const finish = (r) => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
+      timers.forEach(clearTimeout);
       try {
         sock.close();
       } catch {
@@ -332,28 +344,35 @@ function ping(address, timeout = 2500) {
       }
       resolve(r);
     };
-    const timer = setTimeout(() => finish({ online: false }), timeout);
-    const t0 = Date.now();
+    timers.push(setTimeout(() => finish({ online: false }), timeout));
     sock.on('error', () => finish({ online: false }));
     sock.on('message', (msg) => {
       if (msg[0] !== 0x1c || msg.length < 35) return;
+      // (a server that doesn't echo our time: from the first ping)
+      const echoed = Number(msg.readBigInt64BE(1));
+      const sent = echoed >= first && echoed <= Date.now() ? echoed : first;
       const len = msg.readUInt16BE(33);
       const f = msg.subarray(35, 35 + len).toString('utf8').split(';');
       finish({
         online: true,
-        latency: Date.now() - t0,
+        latency: Date.now() - sent,
         motd: f[1] || '',
         sub: f[7] || '',
         version: f[3] || '',
         players: { online: Number(f[4]) || 0, max: Number(f[5]) || 0, sample: [] },
       });
     });
-    const buf = Buffer.alloc(33);
-    buf[0] = 0x01;
-    buf.writeBigInt64BE(BigInt(Date.now()), 1);
-    MAGIC.copy(buf, 9);
-    buf.writeBigInt64BE(BigInt.asIntN(64, BigInt(`0x${crypto.randomBytes(8).toString('hex')}`)), 25);
-    sock.send(buf, port, host, (err) => err && finish({ online: false }));
+    const send = () => {
+      if (done) return;
+      const buf = Buffer.alloc(33);
+      buf[0] = 0x01;
+      buf.writeBigInt64BE(BigInt(Date.now()), 1);
+      MAGIC.copy(buf, 9);
+      buf.writeBigInt64BE(BigInt.asIntN(64, BigInt(`0x${crypto.randomBytes(8).toString('hex')}`)), 25);
+      sock.send(buf, port, ip, () => {});
+    };
+    send();
+    for (const ms of PING_AGAIN) timers.push(setTimeout(send, ms));
   });
 }
 

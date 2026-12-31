@@ -10,10 +10,10 @@
 // Each account has its own (the Xbox account's: "x:<xuid>"), like its
 // skins: what one got, another doesn't see. Progress and ownership live on
 // this PC (<appDir>/cosmetics.json, one set an account); the game samples
-// come from nearby.js. The shop's items (shop.js) are the exception: ours
-// only with a receipt our server signed for that account (receipts.js) —
-// kept here too, checked every time they're read. What this PC had from
-// before accounts goes to the first Xbox account that comes along.
+// come from nearby.js. Legacy purchases retain their verified receipts.
+// New offline purchases and gifts live in local-economy.json and are merged
+// into the inventory at read time. What this PC had from before accounts
+// goes to the first Xbox account that comes along.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -21,6 +21,7 @@ const path = require('path');
 const paths = require('./paths');
 const log = require('./log');
 const receipts = require('./receipts');
+const economy = require('./local-economy');
 
 const FILE = path.join(paths.appDir, 'cosmetics.json');
 const SLOTS = ['head', 'back', 'pet'];
@@ -162,7 +163,7 @@ function enforceShop(key = activeKey) {
   for (const [id, pack] of have) if (cat.has(id) && !b.owned[id]) { b.owned[id] = { at: Date.now(), shop: pack }; dirty = true; }
   for (const slot of SLOTS) {
     const it = cat.get(b.worn[slot]);
-    if (it && it.shop && !b.owned[it.id]) { b.worn[slot] = ''; dirty = true; }
+    if (it && it.shop && !b.owned[it.id] && !economy.owned(key)[it.id]) { b.worn[slot] = ''; dirty = true; }
   }
 }
 
@@ -256,6 +257,7 @@ function gameStopped(pid) {
 function view() {
   const s = bucket();
   const cat = loadCatalog();
+  const owned = { ...s.owned, ...economy.owned(activeKey) };
   const items = [];
   for (const ev of EVENTS) {
     const active = activeEvents().includes(ev);
@@ -264,7 +266,7 @@ function view() {
       if (!it) continue;
       items.push({
         id: it.id, name: it.name, nameEn: it.nameEn || it.name, slot: it.slot, rarity: RARITIES.includes(it.rarity) ? it.rarity : 'common',
-        owned: !!s.owned[it.id], ready: !s.owned[it.id] && !!s.ready[it.id], worn: s.worn[it.slot] === it.id,
+        owned: !!owned[it.id], ready: !owned[it.id] && !!s.ready[it.id], worn: s.worn[it.slot] === it.id,
         event: { id: ev.id, name: ev.name, active },
         quest: { id: q.id, title: q.title, kind: q.kind, goal: q.goal, progress: Math.floor(s.progress[progressKey(q)] || 0) },
       });
@@ -275,7 +277,7 @@ function view() {
     if (!it.shop) continue;
     items.push({
       id: it.id, name: it.name, nameEn: it.nameEn || it.name, slot: it.slot, rarity: RARITIES.includes(it.rarity) ? it.rarity : 'common',
-      owned: !!s.owned[it.id], ready: false, worn: s.worn[it.slot] === it.id, shop: true,
+      owned: !!owned[it.id], ready: false, worn: s.worn[it.slot] === it.id, shop: true,
       event: { id: 'shop', name: { ru: 'Магазин', en: 'Shop' }, active: false }, quest: null,
     });
   }
@@ -283,11 +285,15 @@ function view() {
     events: EVENTS.map((e) => ({ id: e.id, name: e.name, month: e.month, color: e.color || '', active: activeEvents().includes(e), ends: endsAt(e) })) };
 }
 
+// A shop item (worn by anyone only with its receipt; on others, checked: cosmetic-trust.js)
+const isShop = (id) => !!(loadCatalog().get(id) || {}).shop;
+
 // What this player wears, for the party card and the game (key: another of
 // this PC's accounts — Bedrock dresses each of them by its own gamertag).
 function worn(key = activeKey) {
   const s = bucket(key);
-  return SLOTS.map((slot) => s.worn[slot]).filter((id) => id && s.owned[id] && loadCatalog().has(id));
+  const owned = { ...s.owned, ...economy.owned(key) };
+  return SLOTS.map((slot) => s.worn[slot]).filter((id) => id && owned[id] && loadCatalog().has(id));
 }
 
 // A finished quest's item into the inventory (it goes on if its slot is empty).
@@ -308,7 +314,7 @@ function wear(slot, id) {
   if (!SLOTS.includes(slot)) throw new Error('Нет такого места.');
   if (id) {
     const it = loadCatalog().get(id);
-    if (!it || it.slot !== slot || !s.owned[id]) throw new Error('Эта косметика ещё не получена.');
+    if (!it || it.slot !== slot || (!s.owned[id] && !economy.owned(activeKey)[id])) throw new Error('Эта косметика ещё не получена.');
   }
   s.worn[slot] = id || '';
   save(true);
@@ -366,6 +372,16 @@ function setReceipts(list, wear = []) {
   return view();
 }
 
+// Local gameplay entitlements are stored separately from legacy signed receipts.
+function localChanged(wear = []) {
+  for (const id of wear) {
+    const item = loadCatalog().get(id);
+    if (item && economy.owned(activeKey)[id]) bucket().worn[item.slot] = id;
+  }
+  save(true);
+  emit('changed', view());
+}
+
 function init() {
   load();
   loadCatalog();
@@ -380,11 +396,13 @@ module.exports = {
   account: () => activeKey,
   view,
   worn,
+  isShop,
   wear,
   claim,
   deviceKey,
   grantSet,
   setReceipts,
+  localChanged,
   sample,
   gameStopped,
   flush,

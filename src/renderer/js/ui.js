@@ -2,8 +2,8 @@
 // tooltips. Everything that should catch the sheen carries .metal.
 import { h, append } from './dom.js';
 import { icon, pixelSpinner } from './icons.js';
-import { t } from './i18n.js';
-import { remote } from './core.js';
+import { t, getLang } from './i18n.js';
+import { api, onEvent } from './core.js';
 
 // ---- buttons -----------------------------------------------------------------
 export function button(label, opts = {}) {
@@ -294,54 +294,37 @@ export function confirmDialog(title, text, { ok = t('common.delete'), danger = t
 }
 
 // ---- toasts -------------------------------------------------------------------------
-let toastHost = null;
-
-// kind sets the colour: ok, warn, error, info, and for news from people
-// invite (lobbies, parties), online (friends), request (friend requests),
-// party. icon overrides the kind's picture; avatar (a gamer pic, or with
-// pixel a skin's 8x8 face) takes its place with the icon as a badge; title
-// goes above the text.
+// Notifications live in the game overlay or Windows, never over launcher controls.
+const toastActions = new Map();
+let toastSeq = 0;
+onEvent('app:notificationAction', async ({ request, id, index }) => {
+  const item = toastActions.get(id);
+  let error = '';
+  try {
+    if (!item || item.busy || !item.actions[index]) throw new Error(getLang() === 'en' ? 'This notification is no longer available.' : 'Уведомление уже недоступно.');
+    item.busy = true;
+    await item.actions[index].onClick();
+    toastActions.delete(id);
+    clearTimeout(item.timer);
+  } catch (e) { error = String(e.message || e); }
+  finally { if (item) item.busy = false; }
+  api('app:notificationResult', { request, error }).catch(() => {});
+});
 const KIND_ICON = { error: 'warning', warn: 'warning', ok: 'check', info: 'info', invite: 'mail', online: 'lamp', request: 'userPlus', party: 'friends', message: 'chat' };
-
-export function toast(text, { kind = 'info', icon: ic, avatar, pixel, title, action, actions, timeout } = {}) {
-  if (!toastHost) {
-    toastHost = h('div.toasts');
-    document.body.appendChild(toastHost);
+export function toast(text, { kind = 'info', icon: ic, avatar, pixel, title, action, actions, timeout, lobby } = {}) {
+  const id = String(++toastSeq);
+  const list = (actions || (action ? [action] : [])).slice(0, 2);
+  if (list.length) {
+    const timer = setTimeout(() => toastActions.delete(id), 5 * 60 * 1000);
+    toastActions.set(id, { actions: list, timer });
   }
-  const name = ic || KIND_ICON[kind] || 'info';
-  let pic;
-  if (avatar) {
-    const img = h(`img.toast-avatar${pixel ? '.px' : ''}`, { src: /^https?:/.test(avatar) ? remote(avatar) : avatar, alt: '' });
-    pic = h('div.toast-ic.has-avatar', img, h('span.toast-badge', icon(name, { scale: 1 })));
-    // no picture after all: the tile instead
-    img.addEventListener('error', () => pic.replaceWith(h('div.toast-ic', icon(name))), { once: true });
-  } else {
-    pic = h('div.toast-ic', icon(name));
-  }
-  const body = h('div.toast-text', title ? h('div.toast-title', title) : null, text);
-  const el = h(`div.toast.${kind}`, pic, body);
-  // action: one button; actions: several, stacked (e.g. let in / decline)
-  const list = actions || (action ? [action] : []);
-  const box = list.length > 1 ? h('div.toast-actions') : el;
-  for (const a of list) {
-    const b = h('button.toast-action', { type: 'button' }, a.label);
-    b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      a.onClick();
-      dismiss();
+  api('app:notify', { id, text: String(text || '').slice(0, 2000), title: String(title || '').slice(0, 80), kind, icon: ic || KIND_ICON[kind] || 'info',
+    avatar: pixel ? '' : avatar, face: pixel ? avatar : '', ms: timeout, lobby,
+    actions: list.map(a => ({ label: String(a.label || '').slice(0, 80) })) }).catch(() => {
+      const item = toastActions.get(id);
+      if (item) clearTimeout(item.timer);
+      toastActions.delete(id);
     });
-    box.appendChild(b);
-  }
-  if (box !== el) el.appendChild(box);
-  const dismiss = () => {
-    el.classList.remove('show');
-    setTimeout(() => el.remove(), 260);
-  };
-  el.addEventListener('click', dismiss);
-  toastHost.appendChild(el);
-  requestAnimationFrame(() => el.classList.add('show'));
-  setTimeout(dismiss, timeout || (kind === 'error' ? 9000 : 5000));
-  while (toastHost.children.length > 4) toastHost.firstChild.remove();
 }
 
 // ---- tooltips (data-tip) ---------------------------------------------------------------

@@ -1,10 +1,10 @@
 // The party dialog: make a party or join one by its code; in a party — the
-// code to send, who's in, and for the leader, the server everyone goes to.
-import { h, swap, debounce } from './dom.js';
-import { t } from './i18n.js';
+// code to send and members. The destination comes from the leader’s game.
+import { h, swap } from './dom.js';
+import { t, getLang } from './i18n.js';
 import { icon } from './icons.js';
-import { api, store, remote } from './core.js';
-import { button, input, modal, toast, spinner, field, showMenu, confirmDialog, toggleRow, segmented } from './ui.js';
+import { api, store } from './core.js';
+import { button, input, modal, toast, spinner, field, confirmDialog, toggleRow } from './ui.js';
 import { skinFace, STEVE } from './skin3d.js';
 import { currentAppearance } from './appearance.js';
 
@@ -90,6 +90,44 @@ export function partyLink(code) {
   return `mclauncher://party/${code}`;
 }
 
+// A lobby member as an Xbox friend: 'add', 'accept' (they asked first), 'sent',
+// or null — no button: ourselves, already friends, or either side has no Xbox.
+export function xboxFriendState(m) {
+  const f = store.get('friends');
+  if (m.self || !m.xuid || f?.status !== 'ok' || f.me?.xuid === m.xuid) return null;
+  if (f.friends.some((x) => x.xuid === m.xuid)) return null;
+  if (f.sent.some((x) => x.xuid === m.xuid)) return 'sent';
+  return f.received.some((x) => x.xuid === m.xuid) ? 'accept' : 'add';
+}
+
+export async function addXboxFriend(m) {
+  try {
+    await api('friends:add', m.xuid);
+    toast(t('toast.friendRequestSent', { name: m.name }), { kind: 'ok', icon: 'userPlus' });
+  } catch (e) {
+    toast(e.message, { kind: 'error' });
+  }
+}
+
+const xboxLabel = (state) => {
+  const ru = getLang() !== 'en';
+  if (state === 'sent') return ru ? 'Заявка в Xbox отправлена' : 'Xbox request sent';
+  if (state === 'accept') return ru ? 'Принять в друзья Xbox' : 'Accept Xbox request';
+  return ru ? 'Добавить в друзья Xbox' : 'Add Xbox friend';
+};
+
+// the same entry for a menu, and the same button for a row
+export function xboxFriendItem(m) {
+  const state = xboxFriendState(m);
+  return state && { label: xboxLabel(state), icon: state === 'sent' ? 'check' : 'userPlus', disabled: state === 'sent', onClick: () => addXboxFriend(m) };
+}
+
+export function xboxFriendButton(m) {
+  const state = xboxFriendState(m);
+  if (!state) return null;
+  return button(null, { icon: state === 'sent' ? 'check' : 'userPlus', variant: 'ghost', cls: 'btn-icon btn-sm', title: xboxLabel(state), disabled: state === 'sent', onClick: () => addXboxFriend(m) });
+}
+
 // The leader shows someone out (they can't come back until the party ends).
 export async function kickMember(m) {
   if (!(await confirmDialog(t('party.kickTitle'), t('party.kickText', { name: m.name }), { ok: t('party.kick') }))) return;
@@ -155,11 +193,10 @@ const hasXbox = () => {
 
 let openDialog = null;
 
-export function openPartyDialog({ code = '', focusServer = false } = {}) {
+export function openPartyDialog({ code = '' } = {}) {
   if (openDialog) openDialog.close();
   const body = h('div.party-dialog');
   let busy = false;
-  let serverInput = null;
 
   async function create() {
     if (busy) return;
@@ -203,6 +240,7 @@ export function openPartyDialog({ code = '', focusServer = false } = {}) {
       m.leader ? h('span.chip.acc', icon('star'), t('party.leader')) : null,
       m.self ? h('span.chip', t('party.you')) : null,
       h('span.pm-ed', m.edition === 'bedrock' ? 'Bedrock' : 'Java'),
+      xboxFriendButton(m),
       p.leader && !m.self ? button(null, { icon: 'userMinus', variant: 'ghost', cls: 'btn-icon btn-sm pm-kick', title: t('party.kick'), onClick: () => kickMember(m) }) : null,
     );
   }
@@ -238,8 +276,6 @@ export function openPartyDialog({ code = '', focusServer = false } = {}) {
       if (code) setTimeout(() => codeInput.focus(), 50);
       return;
     }
-    const entry = selectedEntry();
-    const plan = p.plan || {};
     const rows = [
       h(
         'div.party-code-row',
@@ -253,91 +289,23 @@ export function openPartyDialog({ code = '', focusServer = false } = {}) {
       h('div.pm-list', p.members.map((m) => memberRow(m, p))),
     ];
     if (p.waiting) rows.push(h('div.party-busy', spinner('sm'), t('party.waitingLeader')));
-    if (p.leader) {
-      // where: a server (empty = everyone just starts the version), or the
-      // leader's own world (Java), which friends come into through the launcher
-      const own = !!(entry && !entry.isBedrock && plan.mode === 'world');
-      if (entry && !entry.isBedrock) {
-        rows.push(field(t('party.where'), segmented([{ value: 'server', label: t('party.whereServer') }, { value: 'world', label: t('party.whereWorld') }], own ? 'world' : 'server', async (v) => {
-          if (v === 'server') {
-            api('party:setPlan', planFor(selectedEntry(), '')).catch(() => {});
-            return;
-          }
-          const list = await api('worlds:list', entry.id).catch(() => []);
-          if (!list.length) {
-            toast(t('party.noWorlds'), { kind: 'warn', icon: 'block', timeout: 9000 });
-            render();
-            return;
-          }
-          api('party:setPlan', planFor(selectedEntry(), '', { folder: list[0].folder, name: list[0].name })).catch(() => {});
-        })));
-      }
-      if (own) {
-        const pickWorld = button(plan.worldName || plan.world, { icon: 'down', iconRight: true, cls: 'party-world-pick', onClick: async (e, el) => {
-          const list = await api('worlds:list', entry.id).catch(() => []);
-          showMenu(el, list.map((w) => ({ label: w.name, hint: w.folder !== w.name ? w.folder : '', onClick: () => api('party:setPlan', planFor(selectedEntry(), '', { folder: w.folder, name: w.name })).catch(() => {}) })));
-        } });
-        rows.push(field(t('party.world'), pickWorld, t('party.worldHint')), h('div.party-plan', icon('play'), t('party.version', { name: entry.name })));
-        if (hasXbox()) {
-          const cfg = store.get('config') || {};
-          rows.push(toggleRow(t('party.friendsVisible'), t('party.friendsVisibleHint'), cfg.partyFriends !== false, (on) => {
-            api('config:set', { partyFriends: on }).then((c) => store.set({ config: c })).catch(() => {});
-          }));
-        }
-      }
-    }
-    if (p.leader && !(entry && !entry.isBedrock && plan.mode === 'world')) {
-      serverInput = input({ value: plan.server || '', placeholder: entry && entry.isBedrock ? 'play.example.net:19132' : 'mc.example.net', maxLength: 200 });
-      const pushPlan = debounce(() => api('party:setPlan', planFor(selectedEntry(), serverInput.value.trim())).catch(() => {}), 300);
-      serverInput.addEventListener('input', pushPlan);
-      const pick = button(null, { icon: 'down', cls: 'btn-icon', title: t('party.savedServers'), onClick: async (e, el) => {
-        const list = entry ? await api('servers:list', entry.id).catch(() => []) : [];
-        if (!list.length) {
-          toast(t('party.noSaved'), { kind: 'warn' });
-          return;
-        }
-        showMenu(el, list.map((s) => ({ label: s.name || s.ip, hint: s.ip, onClick: () => {
-          serverInput.value = s.ip;
-          pushPlan();
-        } })));
-      } });
-      rows.push(
-        field(t('party.server'), h('div.row', h('div.grow', serverInput), pick), t('party.serverHint')),
-        h('div.party-plan', icon(entry && entry.isBedrock ? 'block' : 'play'), t('party.version', { name: entry ? entry.name : '—' })),
-      );
-      if (hasXbox()) {
-        const cfg = store.get('config') || {};
-        rows.push(toggleRow(t('party.friendsVisible'), t('party.friendsVisibleHint'), cfg.partyFriends !== false, (on) => {
-          api('config:set', { partyFriends: on }).then((c) => store.set({ config: c })).catch(() => {});
-        }));
-      }
-    } else if (!p.leader) {
-      rows.push(plan.mode === 'world'
-        ? h('div.party-plan', icon('block'), t('party.planWorld', { world: plan.worldName || plan.world }))
-        : h('div.party-plan', icon('server'), plan.server ? t('party.planServer', { server: plan.server }) : t('party.planNoServer')));
-      if (plan.installName) rows.push(h('div.party-plan', icon(plan.edition === 'bedrock' ? 'block' : 'play'), t('party.planVersion', { name: plan.installName })));
-      rows.push(h('div.hint', t('party.memberHint')));
+    rows.push(h('div.hint.party-follow-hint', getLang() === 'en'
+      ? 'Players follow the leader into a server. World invitations appear in the overlay.'
+      : 'Игроки переходят на сервер за создателем. Приглашение в мир появится в оверлее.'));
+    if (p.leader && hasXbox()) {
+      const cfg = store.get('config') || {};
+      rows.push(toggleRow(t('party.friendsVisible'), t('party.friendsVisibleHint'), cfg.partyFriends !== false, (on) => {
+        api('config:set', { partyFriends: on }).then((c) => store.set({ config: c })).catch(() => {});
+      }));
     }
     rows.push(
       h('div.party-status', h(`span.dot${p.connected && !p.reconnecting ? '' : '.idle'}`, icon('lamp')), p.connected && !p.reconnecting ? t('party.online') : t('party.reconnecting')),
       h('div.row', { style: { justifyContent: 'flex-end', marginTop: '6px' } }, button(p.leader ? t('party.disband') : t('party.leave'), { variant: 'ghost', icon: 'x', onClick: () => api('party:leave') })),
     );
-    // keep what's being typed when members come and go
-    const typing = document.activeElement && body.contains(document.activeElement) ? document.activeElement : null;
-    const keep = typing && typing.tagName === 'INPUT' ? { value: typing.value, start: typing.selectionStart } : null;
     swap(body, rows);
-    if (keep && serverInput) {
-      serverInput.value = keep.value;
-      serverInput.focus();
-      serverInput.setSelectionRange(keep.start, keep.start);
-    }
-    if (focusServer && serverInput) {
-      focusServer = false;
-      setTimeout(() => serverInput.focus(), 50);
-    }
   }
 
-  const off = store.on(['party', 'friendLobbies'], render);
+  const off = store.on(['party', 'friendLobbies', 'friends'], render);
   render();
   const dlg = modal({ title: t('party.title'), body, width: 500, onClose: () => {
     off();

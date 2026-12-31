@@ -1,12 +1,12 @@
-// Skins → Cosmetics: the event running now (its quests, the time left, the
-// rewards to claim) in its own colour, and below it the player's own things
-// (worn or taken off with a click). Any item can be tried on the stage by
-// pointing at it. Home gets the event small, in the lobby's corner.
+// Cosmetics in the launcher's pages: the avatar editor's (Skins: a slot's
+// things, the event's quests), and Home's two corners — the shop's packs and
+// the event running now, small.
 import { h, swap } from './dom.js';
 import { t, getLang } from './i18n.js';
 import { icon } from './icons.js';
 import { api, onEvent } from './core.js';
-import { button, segmented, toast } from './ui.js';
+import { button, toast, modal, spinner } from './ui.js';
+import { Particles } from './particles.js';
 
 const RARITY_ORDER = ['common', 'rare', 'epic', 'legendary'];
 const local = (o) => (o && typeof o === 'object' ? (getLang() === 'en' ? o.en : o.ru) || o.ru || '' : String(o || ''));
@@ -59,23 +59,32 @@ function countdown(ends) {
   return { el, stop: () => clearInterval(timer) };
 }
 
-// stage: a SkinStage (or anything with setCosmetics(ids)); focusEvent: open
-// scrolled to the event (from the lobby's corner).
-export function cosmeticsSection(stage, { focusEvent = false } = {}) {
+// The avatar editor's cosmetics (Skins): a grid for each slot — "nothing",
+// what's one's own (a click puts it on or takes it off), then what can still
+// be had: the shop's with their price (a click: to it in the shop), the
+// event's with their quest (a click: the event's window). Pointing at
+// anything tries it on the stage, one's own or not.
+// stage: a SkinStage (or anything with setCosmetics(ids)); go: the page router;
+// openEvent: shows the event (an event's thing not got yet was clicked).
+export const SLOTS = ['head', 'back', 'pet'];
+export function cosmeticsController(stage, { go, openEvent } = {}) {
   let view = null;
-  let filter = 'all';
-  let clock = null;
-  let scrolled = !focusEvent;
-  const wornIds = () => Object.values((view && view.worn) || {}).filter(Boolean);
+  let prices = new Map(); // item id → { price, pack } (the shop's, for what isn't one's own)
+  const subs = new Set();
+  const changed = () => { for (const f of subs) { try { f(); } catch (e) { console.warn(e); } } };
+  const worn = () => ({ ...((view && view.worn) || {}) });
+  const wornIds = () => Object.values(worn()).filter(Boolean);
+  const items = () => (view && view.items) || [];
+  const owned = (id) => items().some((i) => i.id === id && i.owned);
 
   // pointing at an item tries it on in its slot; away, back to what is worn
   // (a moment later: moving across the cards doesn't bounce in between)
   let back = 0;
-  const tryOn = (it) => {
+  const tryOn = (slot, id) => {
     clearTimeout(back);
-    const worn = { ...((view && view.worn) || {}) };
-    worn[it.slot] = it.id;
-    stage.setCosmetics(Object.values(worn).filter(Boolean)).catch(() => {});
+    const w = worn();
+    w[slot] = id;
+    stage.setCosmetics(Object.values(w).filter(Boolean)).catch(() => {});
   };
   const restore = () => {
     clearTimeout(back);
@@ -85,46 +94,175 @@ export function cosmeticsSection(stage, { focusEvent = false } = {}) {
     clearTimeout(back);
     back = setTimeout(restore, 160);
   };
+  const hover = (c, slot, id) => {
+    c.addEventListener('mouseenter', () => tryOn(slot, id));
+    c.addEventListener('mouseleave', restoreSoon);
+    return c;
+  };
 
-  const eventBox = h('div.cos-event-block', { hidden: true });
-  const mine = h('div.cos-grid');
-  const filterSeg = segmented(
-    [
-      { value: 'all', label: t('cos.all') },
-      { value: 'head', label: t('cos.slot.head') },
-      { value: 'back', label: t('cos.slot.back') },
-      { value: 'pet', label: t('cos.pets') },
-    ],
-    filter,
-    (v) => {
-      filter = v;
-      render();
-    },
-  );
-  const el = h(
-    'div.cos-section',
-    eventBox,
-    h('div.cos-head', h('div.section-title', { style: { margin: 0 } }, icon('sparkle'), t('cos.mine')), h('div.grow'), filterSeg),
-    mine,
-  );
+  // id '' takes the slot's thing off; quiet: no toast (a look, a shuffle say it once themselves)
+  async function wear(slot, id, { quiet = false } = {}) {
+    const before = items().find((i) => i.id === (id || worn()[slot]));
+    view = await api('cosmetics:wear', slot, id || '');
+    changed();
+    restore();
+    if (!quiet && before) toast(id ? t('cos.wornToast', { name: itemName(before) }) : t('cos.offToast', { name: itemName(before) }), { kind: 'ok', icon: 'sparkle' });
+  }
+  // several slots at once: {head, back, pet} (what isn't one's own is left as it is)
+  async function wearMany(want) {
+    for (const slot of SLOTS) {
+      if (!(slot in want)) continue;
+      const id = want[slot] || '';
+      if (id && !owned(id)) continue;
+      if ((worn()[slot] || '') !== id) await wear(slot, id, { quiet: true });
+    }
+  }
 
-  async function wear(it, on) {
+  async function claim(it, btn) {
+    if (btn) btn.disabled = true;
     try {
-      view = await api('cosmetics:wear', it.slot, on ? it.id : '');
-      render();
+      view = await api('cosmetics:claim', it.id);
+      changed();
       restore();
-      toast(on ? t('cos.wornToast', { name: itemName(it) }) : t('cos.offToast', { name: itemName(it) }), { kind: 'ok', icon: 'sparkle' });
+      toast(t('cos.claimedToast', { name: itemName(it) }), { kind: 'ok', icon: 'sparkle' });
     } catch (e) {
+      if (btn) btn.disabled = false;
       toast(e.message, { kind: 'error' });
     }
   }
+
+  // ---- a slot's grid: a tile each, like an avatar editor's ----
+  function tile(it) {
+    const on = worn()[it.slot] === it.id;
+    const el = h(
+      'button.av-item',
+      { type: 'button', class: [`r-${it.rarity}`, on ? 'on' : ''].join(' '), dataset: { id: it.id }, 'aria-pressed': on ? 'true' : 'false' },
+      h('div.av-item-art', h('img', { src: iconUrl(it.id), alt: '', draggable: false, decoding: 'async' })),
+      on ? h('span.av-item-on', icon('check')) : null,
+      h('div.av-item-name', { title: itemName(it) }, itemName(it)),
+      h('div.av-item-sub', t(`cos.rarity.${it.rarity}`)),
+    );
+    el.addEventListener('click', () => wear(it.slot, on ? '' : it.id).catch((e) => toast(e.message, { kind: 'error' })));
+    return hover(el, it.slot, it.id);
+  }
+  // not one's own: the shop's (its price; a click — to it in the shop) or the event's (its quest)
+  function lockedTile(it) {
+    const deal = prices.get(it.id);
+    const el = h(
+      'button.av-item.locked',
+      { type: 'button', class: `r-${it.rarity}`, dataset: { id: it.id } },
+      h('div.av-item-art', h('img', { src: iconUrl(it.id), alt: '', draggable: false, decoding: 'async' })),
+      it.ready ? h('span.av-item-tag.ready', t('cos.readyChip')) : null,
+      h('div.av-item-name', { title: itemName(it) }, itemName(it)),
+      deal
+        ? h('div.av-item-price', h('img.coin', { src: 'mcl://app/assets/images/coin.png', alt: '', draggable: false }), h('b', num(deal.price)))
+        : h('div.av-item-sub.quest', it.quest ? local(it.quest.title) : t('cos.eventOver', { event: local(it.event.name) })),
+    );
+    el.addEventListener('click', () => {
+      if (it.ready) claim(it, el);
+      else if (deal && go) go('shop', { pick: it.id });
+      else if (it.event.active && openEvent) openEvent();
+    });
+    el.title = deal ? t('cos.tryShop') : t('cos.tryEvent');
+    return hover(el, it.slot, it.id);
+  }
+  // query: the search box's (lower case); nothing typed — all
+  function slotGrid(slot, query = '') {
+    const match = (it) => !query || [it.name, it.nameEn, t(`cos.rarity.${it.rarity}`)].join(' ').toLocaleLowerCase().includes(query);
+    const rank = (a, b) => byRarity(b, a) || itemName(a).localeCompare(itemName(b));
+    const mine = items().filter((i) => i.slot === slot && i.owned && match(i)).sort(rank);
+    // an item can be in an event and in the shop: shown once, its shop price if it has one
+    const seen = new Set(mine.map((i) => i.id));
+    const rest = [];
+    for (const i of items().filter((x) => x.slot === slot && !x.owned && match(x)).sort(rank)) {
+      if (seen.has(i.id)) continue;
+      seen.add(i.id);
+      rest.push(i);
+    }
+    const none = h('button.av-item.av-none', { type: 'button', class: worn()[slot] ? '' : 'on' },
+      h('div.av-item-art', icon('x', { scale: 3 })), h('div.av-item-name', t(`cos.none.${slot}`)), h('div.av-item-sub', ' '));
+    none.addEventListener('click', () => worn()[slot] && wear(slot, '').catch((e) => toast(e.message, { kind: 'error' })));
+    hover(none, slot, '');
+    return h('div.av-slot-pane',
+      h('div.av-grid', query ? null : none, mine.map(tile)),
+      !mine.length && !query ? h('div.av-hint', icon('sparkle'), t('cos.slotEmpty')) : null,
+      rest.length ? h('div.av-sub', h('span', t('cos.toGet')), h('span.av-sub-n', String(rest.length))) : null,
+      rest.length ? h('div.av-grid', rest.map(lockedTile)) : null,
+      query && !mine.length && !rest.length ? h('div.av-hint', icon('search'), t('cos.nothing')) : null);
+  }
+
+  async function load() {
+    try {
+      view = await api('cosmetics:state');
+      changed();
+      restore();
+    } catch (e) {
+      console.warn(e);
+    }
+  }
+  async function loadPrices(st) {
+    const map = new Map();
+    for (const p of (st && st.packs) || []) for (const i of p.items || []) if (!p.owned) map.set(i.id, { price: p.price, pack: p.id });
+    prices = map;
+    changed();
+  }
+  load();
+  api('shop:state').then(loadPrices).catch(() => {});
+  const offs = [
+    onEvent('cosmetics:changed', (v) => {
+      view = v;
+      changed();
+      restore();
+    }),
+    onEvent('shop:changed', loadPrices),
+  ];
+
+  return {
+    slotGrid,
+    wear,
+    wearMany,
+    worn,
+    items,
+    owned,
+    claim,
+    tryOn,
+    restore,
+    restoreSoon,
+    ready: () => !!view,
+    onChange: (f) => { subs.add(f); return () => subs.delete(f); },
+    dispose: () => {
+      clearTimeout(back);
+      offs.forEach((off) => off());
+      subs.clear();
+    },
+  };
+}
+
+// The event in a window of its own (the lobby's corner opens it, as the
+// week's quests do): the game's night — its square moon, the lobby's pixel
+// particles going by (for Halloween bats, pumpkins, embers) — its name and
+// the time left, how many of its things are got, and a card for each: what it
+// is, what to do for it and how far along, "Claim" once done. It follows the
+// game's progress while it's open.
+const MOON = 'moon';
+export function showEventWindow(go) {
+  if (document.querySelector('.dialog.ev-dialog')) return;
+  let view = null;
+  let clock = null;
+  // the sky stays while the cards are redrawn (its particles keep flying)
+  const fxCanvas = h('canvas.evw-particles');
+  const sky = h('div.evw-sky', { 'aria-hidden': 'true' }, h('span.evw-moon', icon(MOON, { scale: 8 })), fxCanvas);
+  const content = h('div.evw-content', h('div.evw-wait', spinner('lg')));
+  const body = h('div.evw', sky, content);
+  const fx = new Particles(fxCanvas);
+  fx.setPalette({ base: '#a45cff', light: '#d9b8ff', dark: '#2a1640' });
+  let theme = '';
 
   async function claim(it, btn) {
     btn.disabled = true;
     try {
       view = await api('cosmetics:claim', it.id);
       render();
-      restore();
       toast(t('cos.claimedToast', { name: itemName(it) }), { kind: 'ok', icon: 'sparkle' });
     } catch (e) {
       btn.disabled = false;
@@ -132,135 +270,81 @@ export function cosmeticsSection(stage, { focusEvent = false } = {}) {
     }
   }
 
-  const art = (it, locked) => h('div.cos-art', h('img', { src: iconUrl(it.id), alt: '', draggable: false }), locked ? h('span.cos-lock', icon('lock')) : null);
-  const tags = (it) => h('div.cos-tags', h('span.cos-rarity', t(`cos.rarity.${it.rarity}`)), h('span.cos-dot', '·'), h('span.cos-slot', t(`cos.slot.${it.slot}`)));
-  const hover = (c, it) => {
-    c.addEventListener('mouseenter', () => tryOn(it));
-    c.addEventListener('mouseleave', restoreSoon);
-    return c;
-  };
-
-  // In the event: the quest and how far along, the reward to claim, or got.
-  function eventCard(it) {
+  function card(it, i) {
     const q = it.quest;
     const pct = Math.max(0, Math.min(1, q.goal ? q.progress / q.goal : 0));
     let foot;
     if (it.owned) foot = h('div.cos-got', icon('check'), t('cos.claimed'));
-    else if (it.ready) {
-      foot = button(t('cos.claim'), { variant: 'primary', icon: 'download', cls: 'btn-sm cos-btn cos-claim', onClick: (e, b) => { e.stopPropagation(); claim(it, b || e.currentTarget); } });
-    } else {
-      foot = h(
-        'div.cos-quest',
+    else if (it.ready) foot = button(t('cos.claim'), { variant: 'primary', icon: 'download', cls: 'btn-sm cos-btn cos-claim', onClick: (e, b) => claim(it, b || e.currentTarget) });
+    else {
+      foot = h('div.cos-quest',
         h('div.cos-goal', local(q.title)),
         q.kind === 'visit' ? null : h('div.cos-bar', h('i', { style: { width: `${(pct * 100).toFixed(1)}%` } })),
-        q.kind === 'visit' ? null : h('div.cos-count', progressText(q)),
-      );
+        q.kind === 'visit' ? null : h('div.cos-count', progressText(q)));
     }
-    return hover(h(
-      'div.cos-card',
-      { class: [`r-${it.rarity}`, it.owned ? 'got' : it.ready ? 'ready' : 'locked'].join(' '), dataset: { id: it.id } },
+    return h('div.cos-card.evw-card',
+      { class: [`r-${it.rarity}`, it.owned ? 'got' : it.ready ? 'ready' : 'locked'].join(' '), style: { '--i': String(i) } },
       it.ready ? h('span.chip.cos-new', t('cos.readyChip')) : null,
-      art(it, !it.owned && !it.ready),
+      h('div.cos-art', h('img', { src: iconUrl(it.id), alt: '', draggable: false }), !it.owned && !it.ready ? h('span.cos-lock', icon('lock')) : null),
       h('div.cos-name', { title: itemName(it) }, itemName(it)),
-      tags(it),
-      h('div.cos-foot', foot),
-    ), it);
-  }
-
-  // Ours: on or off with a click.
-  function mineCard(it) {
-    const c = h(
-      'div.cos-card.owned',
-      { class: [`r-${it.rarity}`, it.worn ? 'worn' : ''].join(' '), dataset: { id: it.id } },
-      it.worn ? h('span.chip.acc.cos-worn', t('cos.worn')) : null,
-      art(it, false),
-      h('div.cos-name', { title: itemName(it) }, itemName(it)),
-      tags(it),
-      h('div.cos-foot', button(it.worn ? t('cos.takeOff') : t('cos.wear'), {
-        variant: it.worn ? 'secondary' : 'primary',
-        icon: it.worn ? 'x' : 'check',
-        cls: 'btn-sm cos-btn',
-        onClick: (e) => {
-          e.stopPropagation();
-          wear(it, !it.worn);
-        },
-      })),
-    );
-    c.addEventListener('click', () => wear(it, !it.worn));
-    return hover(c, it);
-  }
-
-  function renderEvent() {
-    if (clock) clock.stop();
-    clock = null;
-    const ev = (view.events || []).find((e) => e.active);
-    if (!ev) {
-      eventBox.hidden = true;
-      return;
-    }
-    const items = view.items.filter((i) => i.event.id === ev.id).sort(byRarity);
-    const got = items.filter((i) => i.owned).length;
-    const ready = items.filter((i) => i.ready).length;
-    clock = countdown(ev.ends);
-    if (ev.color) eventBox.style.setProperty('--ev', ev.color);
-    swap(
-      eventBox,
-      h(
-        'div.cos-ev-head',
-        h('div.cos-ev-badge', icon('star')),
-        h('div.cos-ev-text', h('div.cos-ev-kicker', t('cos.event')), h('div.cos-ev-title', local(ev.name)), h('div.cos-ev-sub', t('cos.eventSub'))),
-        clock.el,
-      ),
-      h(
-        'div.cos-ev-progress',
-        h('span', t('cos.collected', { n: got, total: items.length })),
-        ready ? h('span.cos-ev-ready', t('cos.readyCount', { n: ready })) : null,
-        h('div.cos-bar', h('i', { style: { width: `${items.length ? (got / items.length) * 100 : 0}%` } })),
-      ),
-      h('div.cos-grid', items.map(eventCard)),
-    );
-    eventBox.hidden = false;
-    if (!scrolled) {
-      scrolled = true;
-      requestAnimationFrame(() => eventBox.scrollIntoView({ behavior: stillMotion() ? 'auto' : 'smooth', block: 'start' }));
-    }
-  }
-
-  function renderMine() {
-    const items = view.items.filter((i) => i.owned && (filter === 'all' || i.slot === filter)).sort((a, b) => byRarity(b, a));
-    swap(mine, items.length ? items.map(mineCard) : h('div.cos-empty', icon('sparkle'), h('div', t('cos.mineEmpty'))));
+      h('div.cos-tags', h('span.cos-rarity', t(`cos.rarity.${it.rarity}`)), h('span.cos-dot', '·'), h('span.cos-slot', t(`cos.slot.${it.slot}`))),
+      h('div.cos-foot', foot));
   }
 
   function render() {
-    if (!view) return;
-    renderEvent();
-    renderMine();
+    if (clock) clock.stop();
+    clock = null;
+    const ev = ((view && view.events) || []).find((e) => e.active);
+    if (!ev) {
+      swap(content, h('div.evw-none', icon('star', { scale: 3 }), h('div', t('cos.noEvent'))));
+      return;
+    }
+    const want = ev.id === 'halloween' ? 'halloween' : 'stars';
+    if (theme !== want) {
+      theme = want;
+      fx.setTheme(want);
+      if (!document.documentElement.classList.contains('reduce-motion')) fx.start();
+    }
+    const list = view.items.filter((i) => i.event.id === ev.id).sort(byRarity);
+    const got = list.filter((i) => i.owned).length;
+    const ready = list.filter((i) => i.ready).length;
+    clock = countdown(ev.ends);
+    body.style.setProperty('--ev', ev.color || 'var(--acc)');
+    body.classList.toggle('halloween', ev.id === 'halloween');
+    swap(content,
+      h('div.evw-head',
+        ev.id === 'halloween' ? h('span.evw-lantern', icon('pumpkin', { scale: 4 })) : h('span.evw-badge', icon('star', { scale: 3 })),
+        h('div.evw-text', h('div.evw-kicker', t('cos.event')), h('div.evw-title', local(ev.name)), h('div.evw-sub', t('cos.eventSub'))),
+        clock.el),
+      h('div.evw-progress',
+        h('span', t('cos.collected', { n: got, total: list.length })),
+        ready ? h('span.cos-ev-ready', t('cos.readyCount', { n: ready })) : null,
+        h('div.cos-bar', h('i', { style: { width: `${list.length ? (got / list.length) * 100 : 0}%` } }))),
+      h('div.evw-cards', list.map(card)));
   }
 
-  async function load() {
-    try {
-      view = await api('cosmetics:state');
-      render();
-      restore();
-    } catch (e) {
-      swap(mine, h('div.muted', e.message));
-    }
-  }
-  load();
   const off = onEvent('cosmetics:changed', (v) => {
     view = v;
     render();
-    restore();
   });
-
-  return {
-    el,
-    dispose: () => {
-      clearTimeout(back);
-      if (clock) clock.stop();
+  modal({
+    body,
+    width: 980,
+    cls: 'ev-dialog',
+    onClose: () => {
       off();
+      if (clock) clock.stop();
+      fx.dispose();
     },
-  };
+    buttons: [
+      { label: t('cos.toSkins'), onClick: (close) => { close(false); if (go) go('skins'); } },
+      { label: t('common.close'), variant: 'primary', value: false },
+    ],
+  });
+  api('cosmetics:state').then((v) => {
+    view = v;
+    render();
+  }).catch((e) => swap(content, h('div.evw-none', e.message)));
 }
 
 // Home, under the event: the shop's packs one after another — the ones not
@@ -330,9 +414,9 @@ export function shopPromo(go) {
 
 // Home: the running event, small, in the lobby's corner — its items in turn
 // (pictures, no 3D: nothing to slow the lobby), the time left, and whether a
-// reward waits; a click opens it in Skins.
+// reward waits; a click opens its window.
 export function eventPromo(go) {
-  const el = h('button.lobby-event', { type: 'button', hidden: true, onclick: () => go('skins', { focus: 'event' }) });
+  const el = h('button.lobby-event', { type: 'button', hidden: true, onclick: () => showEventWindow(go) });
   let turn = 0;
   let clock = 0;
 

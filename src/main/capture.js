@@ -83,6 +83,13 @@ function launch(command, onEvent) {
   return proc;
 }
 
+// What the recorder saw of the screen, for the log (a black video: why).
+function picture(ev) {
+  if (typeof ev.frames !== 'number') return '';
+  const extra = [ev.lost && `lost ${ev.lost}×`, ev.refused && `refused ${ev.refused}×`, ev.reshaped && `new size/format ${ev.reshaped}×`, ev.hidden && `window off screen ${ev.hidden}×`, ev.error && `last error ${ev.error}`].filter(Boolean);
+  return `${ev.frames} pictures${extra.length ? `, ${extra.join(', ')}` : ''}`;
+}
+
 // ---- recording ---------------------------------------------------------------------------------
 
 function startRecording(pid) {
@@ -97,7 +104,9 @@ function startRecording(pid) {
       log.warn(`Recording: ${ev.msg}`);
       emit('error', { what: 'record', message: ev.msg });
     } else if (ev.ev === 'stopped') {
-      log.info(`Video: ${file} (${Math.round(ev.seconds)} s)`);
+      const seen = picture(ev);
+      log.info(`Video: ${file} (${Math.round(ev.seconds)} s${seen ? `; ${seen}` : ''})`);
+      if (ev.frames === 0) log.warn('Recording: no picture of the screen came in — the video is black');
       emit('saved', { what: 'record', file, seconds: ev.seconds });
     }
   });
@@ -137,6 +146,8 @@ function startReplay(pid) {
       log.warn(`Instant replay: ${ev.msg}`);
       if (r.saving) emit('error', { what: 'replay', message: ev.msg });
       r.saving = '';
+    } else if (ev.ev === 'stopped') {
+      log.info(`Instant replay off (${picture(ev) || 'stopped'}).`);
     }
   });
   r.proc.on('exit', () => {

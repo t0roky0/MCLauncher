@@ -90,7 +90,8 @@ function burstAt(b, time) {
 
 // A part's turn now: its rest pose plus its slow motion (degrees, a sine),
 // a quick motion now and then (an ear's flick), its float up and down (a
-// halo), its beat (a size that swells and settles), or a blink.
+// halo), its beat (a size that swells and settles), a blink, or magic: an
+// endless turn (spin, degrees a second) and a soft swell (pulse, a sine).
 function pose(group, time) {
   const { base, anim, pivot } = group.userData;
   const k = anim && (anim.rot || anim.bob) ? Math.sin((2 * Math.PI * time) / anim.period + (anim.phase || 0)) : 0;
@@ -99,8 +100,13 @@ function pose(group, time) {
     const [u, hump] = burstAt(anim.burst, time);
     kick = Math.sin((2 * Math.PI * u) / anim.burst.period) * hump;
   }
-  group.rotation.set(...base.map((b, i) => (b + (anim && anim.rot ? anim.rot[i] * k : 0) + (kick ? anim.burst.rot[i] * kick : 0)) * DEG), 'ZYX');
-  if (anim && anim.bob) group.position.y = pivot[1] + anim.bob * k;
+  const spin = anim && anim.spin ? anim.spin.map((d) => (d * time) % 360) : null;
+  // a second wave on top (import_bbmodel: also), with a period of its own
+  const more = anim && anim.also ? Math.sin((2 * Math.PI * time) / anim.also.period + (anim.also.phase || 0)) : 0;
+  group.rotation.set(...base.map((b, i) => (b + (anim && anim.rot ? anim.rot[i] * k : 0) + (kick ? anim.burst.rot[i] * kick : 0) + (more ? anim.also.rot[i] * more : 0) + (spin ? spin[i] : 0)) * DEG), 'ZYX');
+  if (anim && anim.pulse) group.scale.setScalar(1 + anim.pulse * Math.sin((2 * Math.PI * time) / (anim.period || 1) + (anim.phase || 0)));
+  // (a part inside another floats from where it sits in it)
+  if (anim && anim.bob) group.position.y = (group.userData.restY ?? pivot[1]) + anim.bob * k;
   if (anim && anim.beat) {
     const t = ((time / anim.period + (anim.phase || 0)) % 1 + 1) % 1;
     group.scale.setScalar(1 + anim.beat * heartbeat(t));
@@ -134,9 +140,20 @@ export async function cosmeticObject(base) {
     g.position.set(...b.pivot);
     g.userData = { pivot: b.pivot, base: b.rotation || [0, 0, 0], anim: b.anim || null };
     pose(g, 0);
-    inner.add(g);
     parts.set(b.name, g);
     if (b.anim) moving.push(g);
+  }
+  // a part inside another (an ear on a head that turns) goes with it: placed from its pivot
+  for (const b of model.bones || []) {
+    const g = parts.get(b.name);
+    const up = b.parent && b.parent !== b.name && parts.get(b.parent);
+    if (!up) {
+      inner.add(g);
+      continue;
+    }
+    g.position.set(...b.pivot.map((v, i) => v - up.userData.pivot[i]));
+    g.userData.restY = g.position.y;
+    up.add(g);
   }
   for (const c of model.cubes) {
     const piece = cubeMesh(c, model.texture, materials);

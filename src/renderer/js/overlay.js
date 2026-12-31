@@ -87,7 +87,8 @@ function toastEl(t) {
     : h('div.ov-face.big.ov-tile', icon(t.icon || 'info'));
   const el = h(`div.ov-toast.${t.kind || 'info'}`,
     h('div.ov-pic', pic),
-    h('div.ov-body', h('div.ov-title', t.title), t.text ? h('div.ov-text', t.text) : null),
+    h('div.ov-body', h('div.ov-title', t.title), t.text ? h('div.ov-text', t.text) : null,
+      t.actions?.length ? h('div.ov-toast-hint', state.editName ? h('kbd', state.editName) : null, state.ru ? 'Ответить в оверлее' : 'Respond in overlay') : null),
     t.left ? h('div.ov-time', { style: { animationDuration: `${t.left}ms` } }) : null);
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
   return el;
@@ -251,17 +252,15 @@ function voicePanel(m, ru) {
     m.voiceMode === 'ptt' ? h('div.ov-hint', ru ? `Говорите, удерживая ${m.pttName || '?'}` : `Hold ${m.pttName || '?'} to talk`) : null,
     h('div.ov-menu-label', ru ? 'Громкость' : 'Volume'),
     people.length ? h('div.ov-people', people) : h('div.ov-hint', ru ? 'В голосовом пока никого — громкость появится, когда кто-то подключится.' : 'Nobody in voice yet — volumes appear when someone connects.'),
-    m.lobby.active ? h('div.ov-menu-row.ov-gap',
-      btn(m.lobbyVoice ? (ru ? 'Выйти из голоса лобби' : 'Leave lobby voice') : (ru ? 'Войти в голос лобби' : 'Join lobby voice'), () => act(m.lobbyVoice ? 'leaveVoice' : 'joinVoice'), { ic: m.lobbyVoice ? 'hangup' : 'friends', cls: m.lobbyVoice ? '' : '.accent' })) : null,
   ];
 }
 
 function renderChat(m, ru) {
-  const key = JSON.stringify(m.chat.map((c) => c.id));
+  const key = JSON.stringify(m.chat.map((c) => [c.id,c.text,c.edited]));
   if (key === lastChat) return;
   lastChat = key;
   const atBottom = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 30;
-  swap(chatLog, m.chat.length ? m.chat.map((c) => h(`div.ov-msg${c.self ? '.self' : ''}`, h('span.ov-msg-name', `${c.name}:`), ' ', h('span.ov-msg-text', c.sticker ? (ru ? '[стикер]' : '[sticker]') : c.text)))
+  swap(chatLog, m.chat.length ? m.chat.map((c) => h(`div.ov-msg${c.self ? '.self' : ''}`, h('span.ov-msg-name', `${c.name}:`), ' ', h('span.ov-msg-text', c.voiceNote?(ru?'[голосовое — открыть в лаунчере]':'[voice note — open in launcher]'):c.sticker ? (ru ? '[стикер]' : '[sticker]') : c.text)))
     : h('div.ov-hint', ru ? 'Сообщений пока нет.' : 'No messages yet.'));
   if (atBottom || m.chat[m.chat.length - 1]?.self) chatLog.scrollTop = chatLog.scrollHeight;
 }
@@ -315,10 +314,7 @@ function capturePanel(m, ru) {
 }
 
 // The game settings (both games), as the launcher's own settings: a line a
-// setting — its name, a word on it, a switch on the right; under the zoom its
-// key and how close (a slider that moves smoothly); VSync's three ways.
-let catching = false; // the zoom key: waiting for the one pressed
-let menuRu = true;
+// setting — its name, a word on it, a switch on the right; VSync's three ways.
 // the launcher's switch (app.css .toggle): a square knob sliding across
 function gameToggle(on) {
   return h(`span.ov-toggle${on ? '.on' : ''}`, h('span.ov-toggle-knob'));
@@ -338,42 +334,11 @@ function switchRow(g, key, title, sub, set) {
   return row;
 }
 function gamePanel(m, ru) {
-  menuRu = ru;
   const g = m.game || {};
   const set = (patch) => act('game', patch);
   const b = m.bedrock;
   const notes = [];
-  if (b && b.zoom && !['on', 'off'].includes(b.zoom) && g.zoom) notes.push(ru ? 'Bedrock: зум для этой версии игры пока не найден — в Java работает.' : 'Bedrock: the zoom isn’t found for this game version yet — it works in Java.');
-  if (b && b.fullbright === false && g.fullbright) notes.push(ru ? 'Bedrock: яркость для этой версии игры недоступна.' : 'Bedrock: brightness isn’t available for this game version.');
   if (b && g.vsync !== 'game' && b.vsync && !['on', 'off'].includes(b.vsync)) notes.push(ru ? 'Bedrock: VSync не удалось переключить.' : 'Bedrock: VSync couldn’t be switched.');
-
-  // the zoom: its switch; under it its key (press to change) and how close
-  const level = Math.max(1.5, Math.min(10, Number(g.zoomLevel) || 4));
-  const range = h('input.ov-slider', { type: 'range', min: 1.5, max: 10, step: 0.1, value: level });
-  const shown = h('span.ov-slider-val');
-  const fill = () => {
-    range.style.setProperty('--p', `${((Number(range.value) - 1.5) / 8.5) * 100}%`);
-    shown.textContent = `${Number(range.value).toFixed(1)}×`;
-  };
-  fill();
-  range.addEventListener('input', fill);
-  range.addEventListener('change', () => set({ zoomLevel: Math.round(Number(range.value) * 10) / 10 }));
-  const keycap = h(`button.ov-keycap${catching ? '.wait' : ''}`, { type: 'button' }, catching ? '…' : g.keyName || 'C');
-  keycap.addEventListener('click', () => { catching = !catching; lastMenu = ''; renderMenu(ru); });
-  const zoomRow = switchRow(g, 'zoom', ru ? 'Зум' : 'Zoom',
-    catching ? (ru ? 'Нажмите клавишу или боковую кнопку мыши… (Esc — отмена)' : 'Press a key or a side mouse button… (Esc to cancel)')
-      : (ru ? 'Держите клавишу — приближает; колесо мыши, пока держите, — ближе или дальше' : 'Hold the key to zoom in; the wheel while holding it goes closer or farther'), set);
-  const smooth = gameToggle(g.zoomSmooth !== false);
-  const smoothRow = gameRow(ru ? 'Плавный зум' : 'Smooth zoom', ru ? 'Приближение и отдаление плавно; выключите — сразу' : 'Zooms in and out smoothly; off — at once', smooth);
-  smoothRow.classList.add('click', 'ov-set-more');
-  if (!g.zoom) smoothRow.classList.add('off');
-  smoothRow.addEventListener('click', () => {
-    smooth.classList.toggle('on', g.zoomSmooth === false);
-    set({ zoomSmooth: g.zoomSmooth === false });
-  });
-  const zoomMore = h(`div.ov-set-row.ov-set-more${g.zoom ? '' : '.off'}`,
-    h('span.ov-set-label', ru ? 'Клавиша' : 'Key'), keycap,
-    h('span.ov-set-label.gap', ru ? 'Приближение' : 'Zoom level'), range, shown);
 
   // VSync: three ways
   const ways = [['game', ru ? 'Как в игре' : 'As in game'], ['on', ru ? 'Включён' : 'On'], ['off', ru ? 'Выключен' : 'Off']];
@@ -385,36 +350,12 @@ function gamePanel(m, ru) {
 
   return [
     h('div.ov-set',
-      switchRow(g, 'fullbright', ru ? 'Яркость' : 'Fullbright', ru ? 'Светло в пещерах и ночью' : 'Bright in caves and at night', set),
       switchRow(g, 'autoSprint', ru ? 'Автоспринт' : 'Auto sprint', ru ? 'Бег без Ctrl, когда идёте вперёд' : 'Run without Ctrl when going forward', set),
       switchRow(g, 'noFire', ru ? 'Без огня' : 'No fire', ru ? 'Огонь не закрывает экран (в Bedrock — со следующего входа в мир)' : 'Fire doesn’t cover the screen (Bedrock: from the next world you join)', set),
-      zoomRow,
-      zoomMore,
-      smoothRow,
       gameRow('VSync', ru ? 'Без VSync — больше кадров, с ним — без разрывов картинки' : 'Off — more frames; on — no tearing', seg)),
     ...notes.map((n) => h('div.ov-note', icon('warning'), h('span', n))),
   ];
 }
-// the zoom key: the next key (or a side mouse button) pressed while waiting
-function catchKey(code) {
-  catching = false;
-  lastMenu = '';
-  if (code && code !== 'Escape') act('game', { zoomKey: code });
-  else renderMenu(menuRu);
-}
-document.addEventListener('keydown', (e) => {
-  if (!catching) return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  catchKey(e.code);
-}, true);
-document.addEventListener('mousedown', (e) => {
-  if (!catching || (e.button !== 3 && e.button !== 4)) return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  catchKey(e.button === 3 ? 'Mouse4' : 'Mouse5');
-}, true);
-
 // The week's quests (quests.js): read here, in the menu, only — nothing of
 // them is put over the game (a quest done: one short notice in the corner).
 function questsPanel(m, ru) {
@@ -449,6 +390,31 @@ function questsPanel(m, ru) {
   ];
 }
 
+function noticesPanel(m, ru) {
+  const items = m.notices || [];
+  if (!items.length) return [h('div.ov-notice-empty', icon('mail'),
+    h('div', ru ? 'Нет новых приглашений' : 'No pending invitations'),
+    h('div.ov-hint', ru ? 'Здесь можно ответить, даже если баннер уже исчез.' : 'You can respond here after a banner fades.'))];
+  return items.map(n => {
+    const buttons = n.actions.map((a, index) => {
+      const b = btn(n.busy && index === 0 ? (ru ? 'Подождите…' : 'Please wait…') : a.label,
+        () => act('notice', { id: n.id, index }), { cls: index === 0 ? '.primary' : '' });
+      b.disabled = n.busy;
+      b.dataset.noticeAction = `${n.id}:${index}`;
+      return b;
+    });
+    const dismiss = btn('', () => act('dismissNotice', n.id), { ic: 'x', cls: '.notice-dismiss', title: ru ? 'Убрать уведомление' : 'Dismiss notification' });
+    dismiss.disabled = n.busy;
+    const pic = n.face ? face(n.face, n.title) : n.avatar
+      ? h('img.ov-face.avatar', { src: `mcl://remote/?u=${encodeURIComponent(n.avatar)}`, alt: '' })
+      : h('div.ov-notice-icon', icon(n.icon || 'mail'));
+    return h('article.ov-notice', { 'aria-busy': String(!!n.busy) },
+      h('div.ov-notice-head', pic, h('div.ov-notice-copy', h('div.ov-notice-title', n.title), h('div.ov-notice-text', n.text || '')), dismiss),
+      n.error ? h('div.ov-notice-error', { role: 'alert' }, n.error) : null,
+      h('div.ov-notice-actions', ...buttons));
+  });
+}
+
 function renderMenu(ru) {
   const m = state.menu;
   const open = state.mode === 'menu' && m && !framed;
@@ -458,20 +424,25 @@ function renderMenu(ru) {
     lastMenu = '';
     return;
   }
-  const key = JSON.stringify([m.tab, m.micOff, m.deaf, m.voiceMode, m.pttName, m.lobbyVoice, m.lobby, m.audio, m.mic, m.overlayInVideo, m.replay, m.replayOn, m.replayName, !!state.rec, ru, m.game, m.bedrock, m.quests, catching,
+  const key = JSON.stringify([m.tab, m.notices, m.micOff, m.deaf, m.voiceMode, m.pttName, m.lobbyVoice, m.lobby, m.audio, m.mic, m.overlayInVideo, m.replay, m.replayOn, m.replayName, !!state.rec, ru, m.game, m.bedrock, m.quests,
     (state.voice?.peers || []).map((p) => [p.id, p.name, p.volume, p.face ? 1 : 0])]);
   if (key !== lastMenu) {
+    const focusedAction = document.activeElement?.dataset.noticeAction;
     lastMenu = key;
-    const tabs = [['voice', 'mic', ru ? 'Голос' : 'Voice'], ['chat', 'chat', ru ? 'Чат' : 'Chat'], ['capture', 'image', ru ? 'Захват' : 'Capture'], ['game', 'gamepad', ru ? 'Игра' : 'Game'], ['quests', 'star', ru ? 'Задания' : 'Quests']];
-    const body = m.tab === 'chat' ? chatPanel(m, ru) : m.tab === 'capture' ? capturePanel(m, ru) : m.tab === 'game' ? gamePanel(m, ru) : m.tab === 'quests' ? questsPanel(m, ru) : voicePanel(m, ru);
+    const tabs = [['notices', 'mail', (ru ? 'Входящие' : 'Inbox') + (m.notices?.length ? ` · ${m.notices.length}` : '')], ['voice', 'mic', ru ? 'Голос' : 'Voice'], ['chat', 'chat', ru ? 'Чат' : 'Chat'], ['capture', 'image', ru ? 'Захват' : 'Capture'], ['game', 'gamepad', ru ? 'Игра' : 'Game'], ['quests', 'star', ru ? 'Задания' : 'Quests']];
+    const body = m.tab === 'notices' ? noticesPanel(m, ru) : m.tab === 'chat' ? chatPanel(m, ru) : m.tab === 'capture' ? capturePanel(m, ru) : m.tab === 'game' ? gamePanel(m, ru) : m.tab === 'quests' ? questsPanel(m, ru) : voicePanel(m, ru);
     swap(menu,
       h('div.ov-dock',
         h('img.ov-dock-logo', { src: 'mcl://app/assets/icon/app.png', alt: '' }),
-        ...tabs.map(([id, ic, label]) => btn(label, () => act('tab', id), { ic, on: m.tab === id, cls: '.tab' })),
+        ...tabs.map(([id, ic, label]) => btn(label, () => act('tab', id), { ic, on: m.tab === id, cls: '.tab', title: label })),
         btn('', () => act('edit'), { ic: 'edit', cls: '.tab.icon-only', title: ru ? 'Расположение панелей' : 'Panel layout' }),
         btn('', () => send('done'), { ic: 'x', cls: '.tab.close' })),
       h(`div.ov-panel.${m.tab}`, ...body),
       h('div.ov-menu-foot', ru ? `Esc${state.editName ? ` или ${state.editName}` : ''} — вернуться в игру` : `Esc${state.editName ? ` or ${state.editName}` : ''} — back to the game`));
+    if (focusedAction) {
+      const target = [...menu.querySelectorAll('[data-notice-action]')].find(el => el.dataset.noticeAction === focusedAction);
+      if (target && !target.disabled) target.focus({ preventScroll: true });
+    }
   } else if (m.tab === 'chat') renderChat(m, ru);
   // who's talking, without rebuilding the sliders being dragged
   const talking = new Set((state.voice?.peers || []).filter((p) => p.speaking).map((p) => p.id));

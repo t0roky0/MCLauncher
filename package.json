@@ -1,7 +1,7 @@
 {
   "name": "mc-launcher",
   "productName": "MC Launcher",
-  "version": "2.1.23",
+  "version": "2.1.35",
   "description": "MC Launcher — Minecraft Java & Bedrock",
   "main": "src/main/index.js",
   "author": "MC Launcher",
@@ -14,20 +14,23 @@
     "build:ui": "node scripts/build-ui.mjs",
     "build": "node scripts/build-native.mjs && node scripts/build-bedrock.cjs && node scripts/build-recorder.cjs && node scripts/build-ui.mjs --prod",
     "start": "node scripts/build-ui.mjs && electron .",
-    "dist": "node scripts/build-native.mjs && node scripts/build-bedrock.cjs && node scripts/build-recorder.cjs && node scripts/build-ui.mjs --prod && electron-builder --win nsis --publish never",
+    "dist": "node scripts/build-native.mjs && node scripts/build-bedrock.cjs && node scripts/build-recorder.cjs && node scripts/build-ui.mjs --prod && node scripts/seal-assets.cjs && electron-builder --win nsis --publish never",
     "build:agent": "node scripts/build-agent.mjs",
     "test": "node --test scripts/tests/*.test.cjs",
     "release": "node scripts/release.cjs"
   },
   "dependencies": {
     "adm-zip": "^0.6.1",
-    "electron-updater": "6.8.9"
+    "electron-updater": "6.8.11",
+    "https-proxy-agent": "7.0.7",
+    "socks-proxy-agent": "8.0.5",
+    "ws": "8.23.4"
   },
   "devDependencies": {
-    "@sapphi-red/web-noise-suppressor": "0.4.1",
-    "cmake-js": "^8.0.0",
-    "electron": "44.5.0",
-    "electron-builder": "26.15.3",
+    "@sapphi-red/web-noise-suppressor": "0.4.2",
+    "cmake-js": "^8.0.1",
+    "electron": "44.12.2",
+    "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "node-addon-api": "^8.5.0",
     "skinview3d": "^3.4.2"
@@ -46,6 +49,15 @@
       "src/preload/**",
       "dist/**",
       "assets/**",
+      "!assets/cosmetics/**/*.png",
+      "!assets/cosmetics/**/*.tga",
+      {
+        "from": "build-sealed",
+        "to": "assets",
+        "filter": [
+          "**/*"
+        ]
+      },
       "native/build/Release/mcnative.node",
       "!**/*.map"
     ],
@@ -97,9 +109,14 @@
     "publish": [
       {
         "provider": "generic",
-        "url": "http://relay.example.com:8080/"
+        "url": "https://github.com/t0roky0/MCLauncher/releases/latest/download/"
       }
     ],
     "detectUpdateChannel": false
+  },
+  "overrides": {
+    "semver@>=7": "7.8.6",
+    "minimatch@>=7": "11.0.31",
+    "tar": "8.2.3"
   }
 }

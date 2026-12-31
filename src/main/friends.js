@@ -295,7 +295,11 @@ function refresh({ quiet = false } = {}) {
     emit();
     return Promise.resolve(getState());
   }
-  if (inflight) return inflight;
+  if (inflight) return state.accountId===acc.id?inflight:inflight.then(()=>refresh({quiet}));
+  if (acc.needsLogin || !config.getSecrets(acc.id)) {
+    Object.assign(state,{status:'needsLogin',accountId:acc.id,me:null,friends:[],received:[],sent:[],updatedAt:0,error:''});
+    clearTimeout(timer);emit();return Promise.resolve(getState());
+  }
   inflight = (async () => {
     if (state.accountId !== acc.id) {
       Object.assign(state, { me: null, friends: [], received: [], sent: [], updatedAt: 0 });
@@ -303,11 +307,6 @@ function refresh({ quiet = false } = {}) {
       firstLoad = true;
     }
     state.accountId = acc.id;
-    if (acc.needsLogin || !config.getSecrets(acc.id)) {
-      state.status = 'needsLogin';
-      emit();
-      return getState();
-    }
     if (!quiet || !state.updatedAt) {
       state.status = state.updatedAt ? state.status : 'loading';
       emit();
@@ -317,16 +316,21 @@ function refresh({ quiet = false } = {}) {
         if (e.status === 400 || e.status === 404) return loadList(acc.id, 'social');
         throw e;
       });
-      const [friends, received, sent, me] = await Promise.all([
-        friendsP,
+      const detailsP = Promise.all([
         loadList(acc.id, 'friendRequests(received)').catch(() => []),
         loadList(acc.id, 'friendRequests(sent)').catch(() => []),
         state.me && state.me.xuid ? Promise.resolve(state.me) : loadMe(acc),
       ]);
+      const friends = await friendsP;
+      if(auth.activeAccount()?.id!==acc.id)return getState();
       state.friends = sortPeople(friends);
+      state.me = state.me || {xuid:String(acc.xuid||''),gamertag:acc.gamertag||'',avatar:'',gamerscore:0};
+      state.status='ok';state.error='';state.updatedAt=Date.now();emit();
+      const [received,sent,me]=await detailsP;
+      if(auth.activeAccount()?.id!==acc.id)return getState();
       state.received = received;
       state.sent = sent;
-      state.me = me;
+      state.me = me || state.me;
       state.status = 'ok';
       state.error = '';
       state.updatedAt = Date.now();
@@ -341,6 +345,7 @@ function refresh({ quiet = false } = {}) {
       }
       announceChanges();
     } catch (e) {
+      if(auth.activeAccount()?.id!==acc.id)return getState();
       const expired = e.code === 'expired';
       state.status = expired ? 'needsLogin' : state.updatedAt ? 'ok' : 'error';
       state.error = expired ? '' : net.describe(e);

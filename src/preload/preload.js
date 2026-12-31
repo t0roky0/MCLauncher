@@ -4,11 +4,12 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
-const CALLS = /^(win|app|console|config|accounts|installs|versions|game|worlds|servers|skins|friends|log|java|bedrock|party|tunnel|messages|nearby|voice|cosmetics|shop|net|profile|profiles|fixer|quests):[A-Za-z]+$/;
+const CALLS = /^(win|app|console|config|accounts|installs|versions|game|worlds|servers|skins|friends|log|java|bedrock|party|tunnel|messages|stickers|gifs|nearby|voice|cosmetics|shop|net|profile|profiles|fixer|quests|mods):[A-Za-z]+$/;
 // fire-and-forget messages: the tunnel's bytes, too many for invoke round trips
 const SENDS = new Set(['tunnel:data', 'tunnel:close', 'tunnel:pause']);
 const EVENTS = new Set([
   'win:maximized',
+  'app:notificationAction',
   'config:changed',
   'installs:changed',
   'task',
@@ -32,11 +33,15 @@ const EVENTS = new Set([
   'tunnel:lost',
   'party:changed',
   'party:start',
+  'party:worldInvite',
   'party:invite',
-  'cosmetics:redeemLink',
   'quests:changed',
   'quests:claimed',
+  'mods:progress',
+  'mods:changed',
   'party:chat',
+  'party:chatUpdate',
+  'party:chatDelete',
   'party:signal',
   'party:emote',
   'party:audio',

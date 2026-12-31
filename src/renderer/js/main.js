@@ -2,25 +2,41 @@
 import { h, swap } from './dom.js';
 import { t, setLang } from './i18n.js';
 import { icon } from './icons.js';
-import { api, onEvent, store, applyAccent, setSheen, remote, formatMb, stageText } from './core.js';
+import { api, onEvent, store, applyAccent, setSheen, formatMb, stageText } from './core.js';
 import { button, iconButton, toast, closeMenu, modal } from './ui.js';
 import { skinFace, STEVE } from './skin3d.js';
 import { currentAppearance, appearanceKey } from './appearance.js';
 import * as Home from './pages/home.js';
-import * as InstallForm from './pages/install-form.js';
-import * as Skins from './pages/skins.js';
-import * as Friends from './pages/friends.js';
-import * as Settings from './pages/settings.js';
-import * as Accounts from './pages/accounts.js';
-import * as Shop from './pages/shop.js';
-import { openPartyDialog, joinFriendLobby, joinByCode } from './party-ui.js';
+import { openPartyDialog, joinFriendLobby, joinByCode, partyMe } from './party-ui.js';
 import { bedrockMismatch, mismatchText, switchBedrockAccount } from './bedrock-account.js';
 import { initVoice } from './voice.js';
 import { initTunnel } from './tunnel.js';
 import { openFixer } from './fixer.js';
+import { garland, watchHolidayCalendar } from './holiday.js';
 import { watchDrop } from './quests-ui.js';
 
-const PAGES = { home: Home, newInstall: InstallForm, editInstall: InstallForm, skins: Skins, shop: Shop, friends: Friends, settings: Settings, accounts: Accounts };
+// The lobby comes with the window; every other page is its own piece of
+// code, fetched the first time it's opened — and, a moment after the start,
+// all of them in the background, so opening one later is still instant.
+const LAZY = {
+  newInstall: () => import('./pages/install-form.js'),
+  editInstall: () => import('./pages/install-form.js'),
+  skins: () => import('./pages/skins.js'),
+  shop: () => import('./pages/shop.js'),
+  mods: () => import('./pages/mods.js'),
+  friends: () => import('./pages/friends.js'),
+  settings: () => import('./pages/settings.js'),
+  accounts: () => import('./pages/accounts.js'),
+};
+const loaded = { home: Home };
+function warmPages() {
+  const idle = window.requestIdleCallback || ((f) => setTimeout(f, 200));
+  idle(() => {
+    for (const [name, load] of Object.entries(LAZY)) {
+      if (!loaded[name]) load().then((m) => { loaded[name] = m; }).catch(() => {});
+    }
+  }, { timeout: 8000 });
+}
 
 let view;
 let current = null;
@@ -31,7 +47,7 @@ let statusDot;
 let statusRight;
 
 export function go(page, params = {}) {
-  if (!PAGES[page]) page = 'home';
+  if (!loaded[page] && !LAZY[page]) page = 'home';
   closeMenu();
   const prev = current;
   if (prev && prev.name === page && JSON.stringify(prev.params) === JSON.stringify(params)) return;
@@ -53,10 +69,26 @@ export function go(page, params = {}) {
   // The page is current even if its mount fails half way, so the next go()
   // takes it off the screen instead of drawing the next one over it.
   current = { name: page, params, el, unmount: null };
-  try {
-    current.unmount = PAGES[page].mount(el, params, { go });
-  } catch (e) {
-    console.error(`Page ${page}:`, e);
+  const here = current;
+  const mountWith = (mod) => {
+    // gone already (another page clicked while this one's code came)
+    if (current !== here) return;
+    try {
+      here.unmount = mod.mount(el, params, { go });
+    } catch (e) {
+      console.error(`Page ${page}:`, e);
+    }
+  };
+  if (loaded[page]) mountWith(loaded[page]);
+  else {
+    el.classList.add('loading');
+    LAZY[page]()
+      .then((mod) => {
+        loaded[page] = mod;
+        el.classList.remove('loading');
+        mountWith(mod);
+      })
+      .catch((e) => console.error(`Page ${page}:`, e));
   }
   store.set({ page });
   api('friends:page', page === 'friends').catch(() => {});
@@ -64,6 +96,11 @@ export function go(page, params = {}) {
 }
 
 function titlebar() {
+  // the window stretches and maximizes again (2.1.26): its button shows which it is now
+  const maxBtn = h('button.win-btn', { type: 'button', onclick: () => api('win:toggleMaximize') }, icon('winMax'));
+  const showMax = (m) => maxBtn.replaceChildren(icon(m ? 'winRestore' : 'winMax'));
+  onEvent('win:maximized', showMax);
+  api('win:isMaximized').then(showMax).catch(() => {});
   const bar = h(
     'div.titlebar',
     h('img.tb-icon', { src: 'mcl://app/assets/icon/titlebar.png', alt: '' }),
@@ -72,6 +109,7 @@ function titlebar() {
     h(
       'div.win-btns',
       h('button.win-btn', { type: 'button', onclick: () => api('win:minimize') }, icon('winMin')),
+      maxBtn,
       h('button.win-btn.close', { type: 'button', onclick: () => api('win:close') }, icon('winClose')),
     ),
   );
@@ -90,6 +128,8 @@ function header() {
     home: button(t('nav.home'), { icon: 'home', onClick: () => go('home') }),
     skins: button(t('nav.skins'), { icon: 'hanger', onClick: () => toggleTo('skins') }),
     shop: button(t('nav.shop'), { icon: 'shop', onClick: () => toggleTo('shop') }),
+    // mods and modpacks from Modrinth (pages/mods.js), after the shop
+    mods: button(t('nav.mods'), { icon: 'block', onClick: () => toggleTo('mods') }),
     friends: button(t('nav.friends'), { icon: 'friends', onClick: () => toggleTo('friends') }),
     settings: button(t('nav.settings'), { icon: 'gear', onClick: () => toggleTo('settings') }),
     // the console only as its icon (a window of its own, rarely needed): room for the shop
@@ -131,8 +171,8 @@ function header() {
 
   return h(
     'div.header',
-    h('div.logo-row', logo),
-    h('div.nav', navButtons.home, navButtons.skins, navButtons.shop, navButtons.friends, navButtons.settings, navButtons.console, navButtons.fixer, h('div.grow'), accountEl),
+    h('div.logo-row', garland(), logo),
+    h('div.nav', navButtons.home, navButtons.skins, navButtons.shop, navButtons.mods, navButtons.friends, navButtons.settings, navButtons.console, navButtons.fixer, h('div.grow'), accountEl),
   );
 }
 
@@ -254,10 +294,12 @@ async function boot() {
   document.documentElement.classList.toggle('reduce-motion', !!config.reduceMotion);
   store.set({ config, installs, task, friends, running, info, party, friendLobbies });
 
+  watchHolidayCalendar();
   const app = document.getElementById('app');
   view = h('div.view');
   swap(app, titlebar(), header(), view, statusbar());
   go('home');
+  warmPages();
 
   onEvent('config:changed', (cfg) => {
     const prev = store.get('config');
@@ -288,7 +330,7 @@ async function boot() {
     const needLogin = d.code === 'expired';
     toast(`${d.name}: ${d.message}`, {
       kind: 'error',
-      action: needLogin ? { label: t('accounts.relogin'), onClick: () => go('accounts') } : null,
+      action: needLogin ? { label: t('accounts.relogin'), onClick: async () => { await api('app:show'); go('accounts'); } } : null,
     });
   });
   onEvent('task:cancelled', (d) => toast(t('toast.cancelled', { name: d.name })));
@@ -310,7 +352,15 @@ async function boot() {
   onEvent('friends:lobbies', (list) => store.set({ friendLobbies: list || [] }));
   onEvent('friends:lobbyOpened', (item) => {
     if ((store.get('party') || {}).active) return;
-    toast(t('lobby.friendOpenedText'), { kind: 'invite', title: item.gamertag, avatar: item.face || item.avatar, pixel: !!item.face, icon: 'mail', timeout: 12000, action: { label: t('friends.join'), onClick: () => joinFriendLobby(item, { after: () => go('home') }) } });
+    toast(t('lobby.friendOpenedText'), { kind: 'invite', title: item.gamertag, avatar: item.face || item.avatar, pixel: !!item.face, icon: 'mail', timeout: 12000, lobby: item.xuid,
+      actions: [
+        { label: t('friends.join'), onClick: async () => {
+          if (store.get('party')?.active) throw new Error(t('party.switchTitle'));
+          await api('party:joinFriend', item.xuid, await partyMe());
+        } },
+        { label: t('discord.decline'), onClick: () => {} },
+      ],
+    });
   });
   // Discord: "Join" pressed on someone's activity → into their party; someone
   // asked to join ours → let them in or not
@@ -322,19 +372,19 @@ async function boot() {
     icon: 'mail',
     timeout: 30000,
     actions: [
-      { label: t('discord.accept'), onClick: () => api('party:discordAnswer', r.id, true).catch(() => {}) },
-      { label: t('discord.decline'), onClick: () => api('party:discordAnswer', r.id, false).catch(() => {}) },
+      { label: t('discord.accept'), onClick: async () => { if (!await api('party:discordAnswer', r.id, true)) throw new Error('Discord недоступен / Discord unavailable'); } },
+      { label: t('discord.decline'), onClick: async () => { if (!await api('party:discordAnswer', r.id, false)) throw new Error('Discord недоступен / Discord unavailable'); } },
     ],
   }));
   // friends' news (online, playing, requests) while the window is in front
-  onEvent('notice', (n) => n && toast(n.text || '', { kind: n.kind || 'online', title: n.title, avatar: n.avatar, icon: n.icon, timeout: 7000, action: { label: t('nav.friends'), onClick: () => go('friends') } }));
+  onEvent('notice', (n) => n && toast(n.text || '', { kind: n.kind || 'online', title: n.title, avatar: n.avatar, icon: n.icon, timeout: 7000, action: { label: t('nav.friends'), onClick: async () => { await api('app:show'); go('friends'); } } }));
   onEvent('nav', (p) => (p && typeof p === 'object' ? go(p.page, p.params || {}) : go(p)));
   // messages from friends' launchers: the list for the Friends page, a toast
   // when one comes in while its conversation isn't open
   api('messages:summary').then((s) => store.set({ dm: s })).catch(() => {});
   onEvent('messages:changed', (d) => store.set({ dm: d.summary, dmChats: d.chats }));
   onEvent('messages:incoming', (m) => {
-    toast(m.body, { kind: 'message', title: m.gamertag, avatar: m.avatar || '', icon: 'chat', timeout: 7000, action: { label: t('dm.reply'), onClick: () => go('friends', { xuid: m.xuid, chat: true }) } });
+    toast(m.body, { kind: 'message', title: m.gamertag, avatar: m.avatar || '', icon: 'chat', timeout: 7000, action: { label: t('dm.reply'), onClick: async () => { await api('app:show'); go('friends', { xuid: m.xuid, chat: true }); } } });
   });
   onEvent('toast', (d) => d && d.text && toast(d.text, { kind: d.kind || 'info', icon: d.icon, title: d.title }));
   // a payment done (shop.js): what came, or that it didn't
@@ -353,20 +403,27 @@ async function boot() {
     else if (p.ended === 'notfound') toast(t('party.notFound'), { kind: 'error', icon: 'search', timeout: 9000 });
     else if (p.ended === 'kicked') toast(t('party.kicked'), { kind: 'warn', icon: 'userMinus', timeout: 9000 });
   });
+  // the leader's world: an invitation with its name, in only on a "yes"
+  const worldInvite = (d) => store.set({ worldInvite: d });
+  onEvent('party:worldInvite', worldInvite);
+  api('party:pendingWorld').then((d) => d && worldInvite(d)).catch(() => {});
   onEvent('party:start', (d) => toast(t(d.plan?.follow ? 'party.following' : 'party.starting', { name: d.leader, server: (d.plan && d.plan.server) || '—' }), { kind: 'party', icon: 'play' }));
   // party chat: the history comes on joining, new lines as they arrive; the
   // lobby's Chat button counts the unread ones
-  let inParty = false;
+  let inParty = '';
   store.on('party', (p) => {
     const active = !!(p && p.active);
-    if (active && !inParty) api('party:chatLog').then((list) => store.set({ partyChat: list || [] })).catch(() => {});
+    if(active&&inParty!==p.code){store.set({partyChat:[],partyUnread:0});const code=p.code;api('party:chatLog').then(list=>{if(store.get('party')?.code!==code)return;const merged=new Map([...(list||[]),...(store.get('partyChat')||[])].map(m=>[m.from+':'+m.id,m]));store.set({partyChat:[...merged.values()].sort((a,b)=>a.at-b.at).slice(-120)});}).catch(()=>{});}
     if (!active && inParty) store.set({ partyChat: [], partyUnread: 0 });
-    inParty = active;
+    inParty = active ? p.code : '';
   });
   onEvent('party:chat', (msg) => {
+    if((store.get('partyChat')||[]).some(x=>x.id===msg.id&&x.from===msg.from))return;
     const unread = store.get('partyUnread') || 0;
-    store.set({ partyChat: [...(store.get('partyChat') || []), msg].slice(-120), partyUnread: msg.self || store.get('partyPanelOpen') ? unread : unread + 1 });
+    store.set({ partyChat: [...(store.get('partyChat') || []), msg].slice(-120), partyUnread: msg.self||(store.get('partyPanelOpen')&&store.get('partyAtBottom')&&document.hasFocus())?unread:unread+1 });
   });
+  onEvent('party:chatDelete',d=>store.set({partyChat:(store.get('partyChat')||[]).filter(m=>!(m.id===d.id&&m.from===d.from))}));
+  onEvent('party:chatUpdate',msg=>store.set({partyChat:(store.get('partyChat')||[]).map(m=>m.id===msg.id&&m.from===msg.from?msg:m)}));
   initVoice();
   initTunnel();
   const invite = (code) => {
@@ -378,10 +435,6 @@ async function boot() {
   // a new week's quests: their drop, once (quests-ui.js)
   watchDrop();
   api('party:takeInvite').then(invite).catch(() => {});
-  // a code from the site (mclauncher://redeem/…): Settings, the code filled in
-  const redeemLink = (code) => { if (code) go('settings', { redeem: code }); };
-  onEvent('cosmetics:redeemLink', redeemLink);
-  api('cosmetics:takeRedeemLink').then(redeemLink).catch(() => {});
   // installed on another drive, with installations on the old one: ask
   api('app:gameDirOffer').then((o) => {
     if (!o) return;

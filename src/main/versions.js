@@ -81,8 +81,22 @@ function neoForgePrefix(mc) {
   return '';
 }
 
+// Quilt runs a game version only with its own (hashed) mappings — they stop at
+// 1.21.x: on 26.x its loader can't even read the game (Java 25 classes) and the
+// game crashes at once, though Quilt's list of game versions names it. Fabric's there.
+let quiltHashed = null;
+async function quiltSupports(mc) {
+  if (!quiltHashed) {
+    quiltHashed = net.getJson(`${QUILT_META}/versions/hashed`, { retries: 1 }).then((r) => new Set((Array.isArray(r) ? r : []).map((x) => x.version)));
+    quiltHashed.catch(() => { quiltHashed = null; });
+  }
+  return (await quiltHashed).has(mc);
+}
+
 async function loaderVersions(loader, mc) {
   if (!mc) return [];
+  // (Quilt's list out of reach: offered as before)
+  if (loader === 'quilt' && !(await quiltSupports(mc).catch(() => true))) return [];
   if (loader === 'fabric' || loader === 'quilt') {
     const base = loader === 'fabric' ? FABRIC_META : QUILT_META;
     let r;
@@ -136,5 +150,6 @@ module.exports = {
   cachedManifest,
   latestReleaseCached,
   loaderVersions,
+  quiltSupports,
   cmpVersion,
 };

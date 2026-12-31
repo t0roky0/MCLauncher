@@ -28,14 +28,18 @@ const CLASSES = {
   playerState: ['net.minecraft.client.renderer.entity.state.PlayerRenderState', 'net.minecraft.client.renderer.entity.state.AvatarRenderState'],
   entityState: 'net.minecraft.client.renderer.entity.state.EntityRenderState',
   livingState: 'net.minecraft.client.renderer.entity.state.HumanoidRenderState',
+  livingBase: 'net.minecraft.client.renderer.entity.state.LivingEntityRenderState',
   identifier: ['net.minecraft.resources.ResourceLocation', 'net.minecraft.resources.Identifier'], dynamicTexture: 'net.minecraft.client.renderer.texture.DynamicTexture',
   abstractTexture: 'net.minecraft.client.renderer.texture.AbstractTexture', textureManager: 'net.minecraft.client.renderer.texture.TextureManager',
   renderTypes: ['net.minecraft.client.renderer.RenderType', 'net.minecraft.client.renderer.rendertype.RenderTypes'], bufferSource: 'net.minecraft.client.renderer.MultiBufferSource',
   poseStack: 'com.mojang.blaze3d.vertex.PoseStack', pose: 'com.mojang.blaze3d.vertex.PoseStack$Pose',
   vertexConsumer: 'com.mojang.blaze3d.vertex.VertexConsumer', matrix4: 'com.mojang.math.Matrix4f', matrix3: 'com.mojang.math.Matrix3f',
   equipmentSlot: 'net.minecraft.world.entity.EquipmentSlot', itemStack: 'net.minecraft.world.item.ItemStack',
-  collector: 'net.minecraft.client.renderer.SubmitNodeCollector', customGeometry: 'net.minecraft.client.renderer.SubmitNodeCollector$CustomGeometryRenderer',
+  collector: 'net.minecraft.client.renderer.SubmitNodeCollector', orderedCollector: 'net.minecraft.client.renderer.OrderedSubmitNodeCollector',
+  customGeometry: 'net.minecraft.client.renderer.SubmitNodeCollector$CustomGeometryRenderer',
 };
+// The agent asks for these under another class's name: a member of the parent the game keeps it in.
+const KEY_GROUP = { base: 'server', orderedCollector: 'collector', livingBase: 'livingState' };
 const MEMBERS = {
   skinManager: ['skinCache'], connection: ['getOnlinePlayers'], info: ['getProfile'],
   skinDownloader: ['processLegacySkin'],
@@ -47,14 +51,50 @@ const MEMBERS = {
   server: ['isPublished', 'publishServer', 'getPort', 'unpublishServer'], base: ['getDefaultGameType'],
   data: ['ip'], address: ['parseString'], connect: ['startConnecting'],
   capeLayer: ['render', 'submit'], renderLayer: ['getParentModel'], humanoidModel: ['head', 'body'], modelPart: ['translateAndRotate', 'translateTo'],
-  playerState: ['id', 'name'], entityState: ['isInvisible'], livingState: ['headEquipment', 'chestEquipment'],
-  identifier: ['fromNamespaceAndPath'], textureManager: ['register'], renderTypes: ['entityCutout', 'entityCutoutNoCull', 'entityCutoutCull', 'eyes'],
+  playerState: ['id', 'name'], entityState: ['isInvisible', 'x', 'y', 'z'], livingState: ['headEquipment', 'chestEquipment', 'isCrouching'], livingBase: ['bodyRot'],
+  identifier: ['fromNamespaceAndPath'], textureManager: ['register'], renderTypes: ['entityCutout', 'entityCutoutNoCull', 'entityCutoutCull', 'eyes', 'beaconBeam'],
   bufferSource: ['getBuffer'], poseStack: ['pushPose', 'popPose', 'last'], pose: ['pose', 'normal'],
   vertexConsumer: ['addVertex', 'vertex'], matrix4: ['store'], matrix3: ['store'], equipmentSlot: ['HEAD', 'CHEST'], itemStack: ['isEmpty'],
-  collector: ['submitCustomGeometry'], customGeometry: ['render'],
+  collector: ['submitCustomGeometry'], orderedCollector: ['submitCustomGeometry'], customGeometry: ['render'],
+};
+// A name with several overloads: the one the agent calls (Fabric names each overload differently).
+const ONE_ARG = /^[^,]+$/;
+const OVERLOADS = {
+  'level.getEntity': /^int$/,
+  'image.read': /^java\.io\.InputStream$/,
+  'vertexConsumer.addVertex': /^float,float,float,int,float,float,int,int,float,float,float$/,
+  'vertexConsumer.vertex': /^float,float,float,float,float,float,float,float,float,int,int,float,float,float$/,
+  'renderTypes.entityCutout': ONE_ARG, 'renderTypes.entityCutoutNoCull': ONE_ARG, 'renderTypes.entityCutoutCull': ONE_ARG, 'renderTypes.eyes': ONE_ARG,
+  'renderTypes.beaconBeam': /,boolean$/,
+  'textureManager.register': /AbstractTexture$/,
 };
 
-function parseMappings(text, tiny = '') {
+// What a class file extends and implements (internal names).
+function classParents(bytes) {
+  let at = 8;
+  const u2 = () => { const v = bytes.readUInt16BE(at); at += 2; return v; };
+  const count = u2(), text = new Map(), classes = new Map();
+  for (let i = 1; i < count; i++) {
+    const tag = bytes[at++];
+    if (tag === 1) { const n = u2(); text.set(i, bytes.toString('utf8', at, at + n)); at += n; }
+    else if (tag === 7) classes.set(i, u2());
+    else if (tag === 5 || tag === 6) { at += 8; i++; }
+    else if (tag === 8 || tag === 16 || tag === 19 || tag === 20) at += 2;
+    else if (tag === 15) at += 3;
+    else if ([3, 4, 9, 10, 11, 12, 17, 18].includes(tag)) at += 4;
+    else throw new Error(`constant tag ${tag}`);
+  }
+  at += 4; // access, this
+  const name = (i) => text.get(classes.get(i));
+  const parents = [name(u2())];
+  for (let n = u2(); n > 0; n--) parents.push(name(u2()));
+  return parents.filter(Boolean);
+}
+
+// parents(official class name) → what it extends and implements: Fabric's list
+// has a method only under the class that first declared it (Entity.getId: under
+// an interface), so a member not under its own class is looked for up the tree.
+function parseMappings(text, tiny = '', parents = () => []) {
   const names = new Map(), members = [];
   let owner = '', group = '';
   for (const line of text.split(/\r?\n/)) {
@@ -69,6 +109,7 @@ function parseMappings(text, tiny = '') {
     if (m && (group !== 'entity' || m[3] === '') && MEMBERS[group]?.includes(m[2])) {
       // Hook only the typed cape method; the compiler's Entity bridge calls it.
       if (group === 'capeLayer' && !/AbstractClientPlayer|PlayerRenderState|AvatarRenderState/.test(m[3] || '')) continue;
+      if (OVERLOADS[`${group}.${m[2]}`] && !OVERLOADS[`${group}.${m[2]}`].test(m[3] || '')) continue;
       members.push({ owner, group, type: m[1], name: m[2], args: m[3], target: m[4] });
     }
   }
@@ -83,6 +124,19 @@ function parseMappings(text, tiny = '') {
       else if (p[0] === 'METHOD' || p[0] === 'FIELD') remapMembers.set(`${p[1]} ${p[3]} ${p[2]}`, p[4]);
     }
   }
+  // the member's Fabric name: under its class, or under the parent that first declared it
+  const remapped = (owner, target, desc) => {
+    const queue = [owner], seen = new Set();
+    while (queue.length) {
+      const c = queue.shift();
+      if (seen.has(c)) continue;
+      seen.add(c);
+      const hit = remapMembers.get(`${c} ${target} ${desc}`);
+      if (hit) return hit;
+      queue.push(...parents(c));
+    }
+    return target;
+  };
   const result = {};
   for (const [key, name] of Object.entries(CLASSES)) {
     const obf = [name].flat().map(n => names.get(n)).find(Boolean);
@@ -90,13 +144,14 @@ function parseMappings(text, tiny = '') {
   }
   for (const m of members) {
     const desc = m.args === undefined ? descriptor(m.type) : `(${m.args ? m.args.split(',').map(descriptor).join('') : ''})${descriptor(m.type)}`;
-    const key = `${m.group === 'base' ? 'server' : m.group}.${m.name}`;
-    result[key] = tiny ? remapMembers.get(`${m.owner.replaceAll('.', '/')} ${m.target} ${desc}`) || m.target : m.target;
+    const key = `${KEY_GROUP[m.group] || m.group}.${m.name}`;
+    result[key] = tiny ? remapped(m.owner.replaceAll('.', '/'), m.target, desc) : m.target;
     if (m.group === 'capeLayer') result[`${key}Desc`] = tiny ? desc.replace(/L([^;]+);/g, (_, n) => `L${remapClasses.get(n) || n};`) : desc;
   }
   if (result['capeLayer.submitDesc']) result['cosmetic.api'] = 'submit';
   else if (result['capeLayer.renderDesc']) result['cosmetic.api'] = /;FFFFFFF\)V$/.test(result['capeLayer.renderDesc']) ? 'legacy' : 'buffer';
   if (result['modelPart.translateTo']) result['modelPart.postRender'] = result['modelPart.translateTo'];
+  if (result['livingState.isCrouching']) result['humanoidState.isCrouching'] = result['livingState.isCrouching'];
   return result;
 }
 
@@ -115,16 +170,19 @@ async function forEntry(entry) {
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
       await fs.promises.writeFile(file, text, 'utf8');
     }
-    let tiny = '';
+    let tiny = '', parents;
     if (entry.loader === 'fabric' || entry.loader === 'quilt') {
+      const AdmZip = require('adm-zip');
       const jar = path.join(config.dirs.libraries(), 'net/fabricmc/intermediary', entry.mcVersion, `intermediary-${entry.mcVersion}.jar`);
-      tiny = new (require('adm-zip'))(jar).readAsText('mappings/mappings.tiny');
+      tiny = new AdmZip(jar).readAsText('mappings/mappings.tiny');
       if (!tiny) throw new Error('Intermediary mappings missing');
+      const client = new AdmZip(path.join(config.dirs.versions(), entry.mcVersion, `${entry.mcVersion}.jar`));
+      parents = (name) => { const e = client.getEntry(`${name}.class`); return e ? classParents(e.getData()) : []; };
     }
-    return parseMappings(text, tiny);
+    return parseMappings(text, tiny, parents);
   } catch (e) {
     log.warn(`Party automation mappings: ${e.message}`);
     return {};
   }
 }
-module.exports = { forEntry, parseMappings };
+module.exports = { forEntry, parseMappings, classParents };

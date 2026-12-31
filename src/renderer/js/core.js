@@ -295,10 +295,14 @@ function stripFrames(left, width, height) {
 function placeSheen() {
   if (!sheenOn || !sheenFrames) return;
   const live = new Set();
+  const vh = window.innerHeight;
   for (const el of document.querySelectorAll(SURFACES)) {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) continue;
     live.add(el);
+    // out of sight: left as it is (or, never seen yet, without a strip at all —
+    // a list of fifty buttons made fifty animations at once), placed when it scrolls in
+    if (r.bottom < 0 || r.top > vh) continue;
     const ex = r.left + el.clientLeft;
     const ey = r.top + el.clientTop;
     const left = Math.round(-SLOPE * (ey + el.clientHeight / 2) - ex - sheenHalf);
@@ -344,13 +348,16 @@ function queueSheen() {
   }, 100);
 }
 
-// Scrolling moves surfaces every frame: follow them while it lasts.
+// Scrolling moves surfaces: each strip rides along with its surface, and they
+// are placed again once the scroll stops. (Placing them on every frame of a
+// scroll — every surface measured, its keyframes rebuilt — took a page full of
+// buttons, the Mods tab's cards, under 40 frames a second.)
 function scrollSheen() {
-  if (sheenRaf) return;
-  sheenRaf = requestAnimationFrame(() => {
+  clearTimeout(sheenRaf);
+  sheenRaf = setTimeout(() => {
     sheenRaf = 0;
     placeSheen();
-  });
+  }, 140);
 }
 
 export function setSheen(enabled) {

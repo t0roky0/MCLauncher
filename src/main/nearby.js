@@ -8,8 +8,8 @@ const { textureUrl } = require('./texture-size');
 const bedrock = require('./bedrock-telemetry');
 const ID = /^[a-f0-9]{32}$/;
 const PREFIX = 'mcl/nearby/v1/';
-// ours first (TLS on 443 and plain; each link is a connection of its own), then the public ones
-const BROKERS = [require('./relay-server').MQTT_URLS[0], require('./relay-server').MQTT_URLS[2], 'wss://public:public@public.cloud.shiftr.io', 'wss://broker.emqx.io:8084/mqtt', 'mqtts://broker.emqx.io:8883', 'mqtt://broker.emqx.io:1883', 'wss://broker.hivemq.com:8884/mqtt'];
+// Independent public relays, also used by friend lobbies.
+const BROKERS = require('./relay-server').MQTT_URLS;
 const topic = id => PREFIX + crypto.createHash('sha256').update(id).digest('hex');
 const listeners = new Set(), peers = new Map(), links = new Map();
 let snapshot = null, sampledAt = 0, pid = 0, generation = 0, timer = null;
@@ -46,9 +46,15 @@ function state() {
   if (!s) return { active: false, connected: false, bridge, members: [] };
   return { active: true, connected: [...links.values()].some(l => l.up), bridge, members: [
     { id: s.id, name: s.name, self: true, voice, env: s.env || { water: false, enclosed: false } },
-    ...s.players.map(located).filter(p => p && peers.has(p.id) && Date.now() - peers.get(p.id).seen < 12000).map(p => ({ ...peers.get(p.id), ...p, self: false })),
+    ...s.players.map(located).filter(p => p && peers.has(p.id) && Date.now() - peers.get(p.id).seen < 12000).map(p => {
+      const peer = { ...peers.get(p.id), ...p, self: false };
+      // the name is the game's own; the shop's items only as our server vouches for them (cosmetic-trust.js)
+      return { ...peer, cos: require('./cosmetic-trust').trusted(peer.cos, { xuid: peer.xuid, name: peer.name }) };
+    }),
   ] };
 }
+// our server vouched for someone's shop items (or stopped): shown again, worn again in the game
+require('./cosmetic-trust').onChange(() => { if (current()) { emit('changed', state()); emit('cosmetics'); } });
 function send(message, destination = snapshot?.id) {
   if (!snapshot || !ID.test(destination || '')) return;
   const payload = Buffer.from(JSON.stringify({ ...message, from: snapshot.id, nonce: crypto.randomBytes(8).toString('hex'), at: Date.now() }));
@@ -73,7 +79,10 @@ function hello() {
   const key = crypto.createHash('sha256').update(`${ownLook.skin || ''}|${ownLook.cape || ''}|${ownLook.model || ''}`).digest('hex');
   const withLook = needLook || key !== lookKey || lastHello - lookSentAt > 30000;
   if (withLook) { lookKey = key; lookSentAt = lastHello; needLook = false; }
-  send({ type: 'hi', name: snapshot.name, voice, cos: require('./cosmetics').worn(), ...(withLook ? { ...ownLook, look: true } : {}), ...location() });
+  // the account's xuid: the others check our shop items against our profile on the server
+  const acc = (config.get().accounts || []).find((a) => a.id === config.get().activeAccount);
+  const xuid = String((acc && acc.xuid) || '');
+  send({ type: 'hi', name: snapshot.name, voice, cos: require('./cosmetics').worn(), ...(/^\d{1,20}$/.test(xuid) ? { xuid } : {}), ...(withLook ? { ...ownLook, look: true } : {}), ...location() });
 }
 const seenMessages = new Map();
 function receive(channel, bytes) {
@@ -91,7 +100,10 @@ function receive(channel, bytes) {
     // a hello without the look keeps the one we have (older launchers always send it)
     const keep = m.type === 'hi' && old && !m.look && m.skin === undefined && m.cape === undefined;
     const p = m.type === 'move' ? { ...old, bedrock: position, movedAt: Date.now(), seen: Date.now() } : { id: m.from, name: nearby(m.from).name, skin: keep ? old.skin : textureUrl(m.skin), cape: keep ? old.cape : textureUrl(m.cape, 'cape'), model: keep ? old.model : m.model === 'slim' ? 'slim' : 'classic', voice: m.voice?.on ? { on: true, mic: !!m.voice.mic, deaf: !!m.voice.deaf } : null, seen: Date.now(), bedrock: position, movedAt: Date.now() };
-    if (m.type === 'hi') p.cos = Array.isArray(m.cos) ? m.cos.filter((x) => typeof x === 'string' && /^[a-z0-9_]{1,32}$/.test(x)).slice(0, 4) : (old && old.cos) || [];
+    if (m.type === 'hi') {
+      p.cos = Array.isArray(m.cos) ? m.cos.filter((x) => typeof x === 'string' && /^[a-z0-9_]{1,32}$/.test(x)).slice(0, 4) : (old && old.cos) || [];
+      p.xuid = typeof m.xuid === 'string' && /^\d{1,20}$/.test(m.xuid) ? m.xuid : '';
+    }
     peers.set(m.from, p);
     // someone new: they get our look straight away
     if (!old && m.type === 'hi') { needLook = true; hello(); }

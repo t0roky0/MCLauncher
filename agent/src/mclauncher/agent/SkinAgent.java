@@ -128,7 +128,7 @@ public final class SkinAgent implements ClassFileTransformer {
       watcher.setDaemon(true);
       watcher.start();
       PartyBridge.start(inst, dataFile);
-      Comfort.start();
+      Comfort.start(dataFile);
       log("skins ready (" + skins.size() + ")");
     } catch (Throwable t) {
       log("not started: " + t);

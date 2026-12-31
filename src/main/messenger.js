@@ -31,9 +31,11 @@ const FILE = path.join(paths.appDir, 'messages.json');
 const XUID_RE = /^\d{1,20}$/;
 const PUB_RE = /^[A-Za-z0-9+/]{43}=$/;
 const ID_RE = /^[A-Za-z0-9_-]{6,24}$/;
-const STICKER = /^[a-z0-9_]{1,24}$/;
+const { cleanSticker } = require('./sticker-data');
 const KEEP = 300; // messages per conversation
-const TEXT_MAX = 1000;
+const {limitText,voiceNote,reaction,cleanImage,IMAGE_MAX,replyRef}=require('./chat-content');
+const IMG_PART=32000, IMG_PARTS=Math.ceil(IMAGE_MAX/IMG_PART);
+const parts=new Map(); // pictures arriving: from+id -> { got, at, list }
 const RETRY_MS = [4000, 15000, 60000];
 const HI_GAP_MS = 20000;
 const REPLY_GAP_MS = 3000;
@@ -205,7 +207,7 @@ function summary() {
       unread: c.unread || 0,
       launcher: !!c.trusted,
       pending: !!c.pending,
-      last: last ? { at: last.at, self: !!last.self, text: last.text || '', sticker: last.sticker || '' } : null,
+      last: last ? { at: last.at, self: !!last.self, text: last.text || (last.voiceNote ? '🎤' : ''), sticker: last.sticker || '' } : null,
     };
     unread += c.unread || 0;
   }
@@ -251,7 +253,14 @@ function deliver(xuid, m, round = 0) {
     hi(xuid); // it goes out when they answer
     return;
   }
-  if (!box(xuid, { k: 'msg', id: m.id, at: m.at, text: m.text, sticker: m.sticker })) return;
+  // a picture is too big for one packet: it travels in parts, all again on a retry
+  const total = m.image ? Math.ceil(m.image.length / IMG_PART) : 0;
+  if (total) {
+    const part = (i) => box(xuid, { k: 'part', id: m.id, at: m.at, reply: m.reply, i, total, d: m.image.slice(i * IMG_PART, (i + 1) * IMG_PART) });
+    if (!part(0)) return;
+    const next = (i) => { if (i < total && c.msgs.includes(m)) { part(i); setTimeout(next, 150, i + 1); } };
+    setTimeout(next, 150, 1);
+  } else if (!box(xuid, { k: 'msg', id: m.id, at: m.at, text: m.text, sticker: m.sticker, stickerImage: m.stickerImage, voiceNote:m.voiceNote, reply:m.reply, revision:m.revision||0 })) return;
   if (m.state === 'waiting') {
     m.state = 'sent';
     changed(xuid);
@@ -260,7 +269,7 @@ function deliver(xuid, m, round = 0) {
     retries.set(m.id, setTimeout(() => {
       retries.delete(m.id);
       if (m.state === 'sent' && chatOf(xuid, false) === c) deliver(xuid, m, round + 1);
-    }, RETRY_MS[round]));
+    }, RETRY_MS[round] + total * 150));
   }
 }
 
@@ -270,23 +279,82 @@ function resend(xuid) {
   if (!c || !c.trusted) return;
   const due = c.msgs.filter((m) => m.self && (m.state === 'waiting' || m.state === 'sent')).slice(-RESEND_MAX);
   for (const m of due) deliver(xuid, m);
+  for(const op of c.ops||[])deliverReaction(xuid,op);
 }
 
 function send(xuid, msg) {
   if (!me) throw new Error('Войдите в аккаунт Microsoft или Xbox, чтобы писать друзьям.');
   xuid = String(xuid || '');
   if (!XUID_RE.test(xuid) || !friendOf(xuid)) throw new Error('Писать можно только друзьям из Xbox.');
-  const m = { id: rnd(), at: Date.now(), self: true, state: 'waiting' };
-  if (msg && typeof msg.sticker === 'string' && STICKER.test(msg.sticker)) m.sticker = msg.sticker;
+  const m = { id:rnd(),at:Date.now(),self:true,state:'waiting',revision:0,reactions:{},reactionVersions:{} };
+  const note=voiceNote(msg?.voiceNote);
+  const sticker = cleanSticker(msg?.sticker, msg?.stickerImage);
+  if(note)m.voiceNote=note;
+  else if (cleanImage(msg?.image)) m.image = msg.image;
+  else if (sticker.sticker) Object.assign(m, sticker);
   else {
-    const text = clean(msg && msg.text, TEXT_MAX).trim();
+    const text = limitText(msg && msg.text).trim();
     if (!text) throw new Error('Пустое сообщение.');
     m.text = text;
   }
+  const reply=replyRef(msg?.reply);if(reply)m.reply=reply;
   push(chatOf(xuid), m);
   changed(xuid);
   deliver(xuid, m);
   return m;
+}
+
+function editMessage(xuid,id,text) {
+  const c=chatOf(xuid,false),m=c?.msgs.find(m=>m.id===id&&m.self),value=limitText(text).trim();
+  if(!friendOf(xuid)||!m||!m.text||m.sticker||m.voiceNote||!value)throw new Error('Можно редактировать только свой текст.');
+  if(m.state==='delivered'||m.state==='read')m.reached=true;
+  m.text=value;m.revision=(m.revision||0)+1;m.edited=true;m.state='waiting';changed(xuid);deliver(xuid,m);return m;
+}
+// Unsend: gone here at once, and the friend is told until they confirm
+// (the same queue as reactions, so it waits while they're away).
+function deleteMessage(xuid,id,everyone) {
+  const c=chatOf(xuid,false),at=c?c.msgs.findIndex(m=>m.id===id&&m.self):-1;
+  if(at<0)throw new Error('Сообщение не найдено.');
+  if(everyone&&!friendOf(xuid))throw new Error('Писать можно только друзьям из Xbox.');
+  c.msgs.splice(at,1);
+  clearTimeout(retries.get(id));retries.delete(id);
+  for(const x of c.ops||[])if(x.id===id){clearTimeout(retries.get('react:'+x.opId));retries.delete('react:'+x.opId);}
+  c.ops=(c.ops||[]).filter(x=>x.id!==id);
+  if(everyone){const op={k:'del',opId:rnd(),id};c.ops.push(op);deliverReaction(xuid,op);}
+  changed(xuid);return true;
+}
+function receiveDelete(from,c,op) {
+  if(!ID_RE.test(op.opId||'')||!ID_RE.test(op.id||''))return;
+  const at=c.msgs.findIndex(m=>m.id===op.id&&!m.self&&!m.sys);
+  if(at>=0){
+    if(c.unread&&c.msgs.slice(at).filter(m=>!m.self&&!m.sys).length<=c.unread)c.unread--;
+    c.msgs.splice(at,1);
+  }
+  // a late copy of the message must not bring it back
+  c.gone=[...(c.gone||[]).filter(x=>x!==op.id),op.id].slice(-200);
+  changed(from);
+  box(from,{k:'reactAck',opId:op.opId});
+}
+function deliverReaction(xuid,op,round=0) {
+  const key='react:'+op.opId;clearTimeout(retries.get(key));retries.delete(key);
+  if(!relay.isUp()||!box(xuid,{k:'react',...op}))return;
+  if(round<RETRY_MS.length)retries.set(key,setTimeout(()=>{retries.delete(key);if(chatOf(xuid,false)?.ops?.some(x=>x.opId===op.opId))deliverReaction(xuid,op,round+1);},RETRY_MS[round]));
+}
+function reactMessage(xuid,id,author,emoji) {
+  const c=chatOf(xuid,false),m=c?.msgs.find(m=>m.id===id&&(m.self?me.xuid:xuid)===author),value=reaction(emoji);
+  if(!friendOf(xuid)||!m||m.sys||value===null)throw new Error('Сообщение или реакция не найдены.');
+  const revision=((m.reactionVersions||{})[me.xuid]||0)+1;
+  m.reactions={...m.reactions,[me.xuid]:value};m.reactionVersions={...m.reactionVersions,[me.xuid]:revision};
+  const op={opId:rnd(),id,author,emoji:value,revision};
+  c.ops=(c.ops||[]).filter(x=>!(x.id===id&&x.author===author)).slice(-99);c.ops.push(op);changed(xuid);deliverReaction(xuid,op);return m;
+}
+function receiveReaction(from,c,op) {
+  if(!ID_RE.test(op.opId||'')||reaction(op.emoji)===null||!Number.isSafeInteger(op.revision)||op.revision<1)return;
+  const m=c.msgs.find(m=>m.id===op.id&&(m.self?me.xuid:from)===op.author);if(!m||m.sys)return;
+  if(op.revision>((m.reactionVersions||{})[from]||0)){
+    m.reactions={...m.reactions,[from]:op.emoji};m.reactionVersions={...m.reactionVersions,[from]:op.revision};changed(from);
+  }
+  box(from,{k:'reactAck',opId:op.opId});
 }
 
 // ---- in --------------------------------------------------------------------------------------------------
@@ -309,7 +377,7 @@ function meet(xuid, pub) {
 }
 
 function onPacket(payload) {
-  if (!me) return;
+  if (!me || !Buffer.isBuffer(payload) || payload.length > 180000) return;
   const m = party.open(me.inbox.key, payload);
   if (!m || typeof m !== 'object' || typeof m.n !== 'string' || seen.has(m.n)) return;
   seen.add(m.n);
@@ -328,6 +396,29 @@ function onHi(from, pub, re) {
   if (trusted) resend(from);
 }
 
+// → the whole message once every part is here, else null
+function takePart(from, c, p) {
+  const { id, i, total, d } = p;
+  if (!ID_RE.test(String(id || '')) || !Number.isInteger(total) || total < 1 || total > IMG_PARTS ||
+      !Number.isInteger(i) || i < 0 || i >= total || typeof d !== 'string' || d.length > IMG_PART) return null;
+  if (c.gone?.includes(id) || c.msgs.some((x) => x.id === id && !x.self)) {
+    if (i === 0) box(from, { k: 'ack', ids: [id], revisions: { [id]: 0 } });
+    return null;
+  }
+  const key = from + id;
+  for (const [k, v] of parts) if (Date.now() - v.at > 120000) parts.delete(k);
+  let got = parts.get(key);
+  if (!got) {
+    if (parts.size >= 4) return null;
+    parts.set(key, (got = { got: 0, at: Date.now(), list: new Array(total) }));
+  }
+  if (got.list.length !== total || got.list[i] !== undefined) return null;
+  got.list[i] = d;
+  if (++got.got < total) return null;
+  parts.delete(key);
+  return { ...p, k: 'msg', revision: 0, image: got.list.join('') };
+}
+
 function onBox(from, pub, m) {
   let inner = null;
   try {
@@ -338,34 +429,52 @@ function onBox(from, pub, m) {
   if (!inner || inner.from !== from || inner.to !== me.xuid) return;
   const trusted = meet(from, pub);
   const c = chatOf(from);
+  if (inner.k === 'part') {
+    inner = trusted ? takePart(from, c, inner) : null;
+    if (!inner) return;
+  }
   if (inner.k === 'msg') {
     const id = String(inner.id || '');
     if (!ID_RE.test(id)) return;
-    if (trusted) box(from, { k: 'ack', ids: [id] });
-    if (c.msgs.some((x) => x.id === id && !x.self)) return; // a resend we already have
-    const msg = { id, at: Math.min(Date.now(), Number(inner.at) || Date.now()), self: false };
-    if (typeof inner.sticker === 'string' && STICKER.test(inner.sticker)) msg.sticker = inner.sticker;
+    const revision=Number.isSafeInteger(inner.revision)&&inner.revision>=0?inner.revision:0;
+    if(c.gone?.includes(id)){if(trusted)box(from,{k:'ack',ids:[id],revisions:{[id]:revision}});return;}
+    const existing=c.msgs.find(x=>x.id===id&&!x.self);
+    if(existing){
+      if(trusted&&revision>(existing.revision||0)&&existing.text&&!existing.sticker&&!existing.voiceNote){const text=limitText(inner.text).trim();if(text){existing.text=text;existing.revision=revision;existing.edited=true;changed(from);}}
+      if(trusted)box(from,{k:'ack',ids:[id],revisions:{[id]:existing.revision||0}});return;
+    }
+    const msg={id,at:Math.min(Date.now(),Number(inner.at)||Date.now()),self:false,revision,reactions:{},reactionVersions:{},edited:revision>0};
+    const note=voiceNote(inner.voiceNote);
+    const sticker = cleanSticker(inner.sticker, inner.stickerImage);
+    if(note)msg.voiceNote=note;
+    else if (cleanImage(inner.image)) msg.image = inner.image;
+    else if (sticker.sticker) Object.assign(msg, sticker);
     else {
-      const text = clean(inner.text, TEXT_MAX).trim();
+      const text = limitText(inner.text).trim();
       if (!text) return;
       msg.text = text;
     }
+    const reply=replyRef(inner.reply);if(reply)msg.reply=reply;
     if (!trusted) msg.unverified = true;
-    push(c, msg);
+    push(c,msg);
+    if(trusted)box(from,{k:'ack',ids:[id],revisions:{[id]:revision}});
     const looking = openChat === from && focused;
     if (looking) {
-      if (trusted) box(from, { k: 'read', ids: [id] });
+      if (trusted) box(from, {k:'read',ids:[id],revisions:{[id]:revision}});
     } else c.unread = (c.unread || 0) + 1;
     changed(from);
     const f = friendOf(from) || {};
-    emit('message', { xuid: from, gamertag: f.gamertag || from, avatar: f.avatar || '', text: msg.text || '', sticker: msg.sticker || '', looking });
+    emit('message', { xuid: from, gamertag: f.gamertag || from, avatar: f.avatar || '', text: msg.text || '', sticker:msg.sticker||'',voiceNote:!!msg.voiceNote,image:!!msg.image,looking });
     return;
   }
+  if(trusted && inner.k==='del'){receiveDelete(from,c,inner);return;}
+  if(trusted && inner.k==='react'){receiveReaction(from,c,inner);return;}
+  if(trusted && inner.k==='reactAck'){const before=(c.ops||[]).length;c.ops=(c.ops||[]).filter(op=>op.opId!==inner.opId);clearTimeout(retries.get('react:'+inner.opId));retries.delete('react:'+inner.opId);if(c.ops.length!==before)save();return;}
   if (!trusted || (inner.k !== 'ack' && inner.k !== 'read') || !Array.isArray(inner.ids)) return;
   const ids = new Set(inner.ids.slice(0, 100).map(String));
   let any = false;
   for (const x of c.msgs) {
-    if (!x.self || !ids.has(x.id)) continue;
+    if(!x.self||!ids.has(x.id)||(inner.revisions?.[x.id]||0)<(x.revision||0))continue;
     const next = inner.k === 'read' ? 'read' : x.state === 'read' ? 'read' : 'delivered';
     if (x.state !== next) {
       x.state = next;
@@ -384,7 +493,7 @@ function markRead(xuid) {
   if (!c || !c.unread) return;
   const ids = c.msgs.filter((m) => !m.self && !m.sys).slice(-Math.min(c.unread, 100)).map((m) => m.id);
   c.unread = 0;
-  if (c.trusted && ids.length) box(xuid, { k: 'read', ids });
+  if(c.trusted&&ids.length)box(xuid,{k:'read',ids,revisions:Object.fromEntries(c.msgs.filter(m=>ids.includes(m.id)&&!m.self).map(m=>[m.id,m.revision||0]))});
   changed(xuid);
 }
 
@@ -423,7 +532,8 @@ function clear(xuid) {
     clearTimeout(retries.get(m.id));
     retries.delete(m.id);
   }
-  c.msgs = [];
+  for(const op of c.ops||[]) {clearTimeout(retries.get('react:'+op.opId));retries.delete('react:'+op.opId);}
+  c.ops=[];c.msgs = [];
   c.unread = 0;
   changed(xuid);
   return conversation(xuid);
@@ -442,7 +552,7 @@ function sync() {
     lastReply.clear();
     pairKeys.clear();
     presence = new Map();
-    me = null;
+    me = null;openChat='';seen.clear();
     if (xuid) {
       load();
       const id = identity(xuid);
@@ -459,7 +569,7 @@ function sync() {
     if (!XUID_RE.test(String(f.xuid || ''))) continue;
     next.set(f.xuid, f.state);
     const before = presence.get(f.xuid);
-    if (before === undefined ? presence.size > 0 : before === 'offline' && f.state !== 'offline') hi(f.xuid);
+    if(before===undefined||(before==='offline'&&f.state!=='offline'))hi(f.xuid);
   }
   presence = next;
 }
@@ -483,7 +593,11 @@ module.exports = {
   summary,
   conversation: (xuid) => (me ? conversation(String(xuid || '')) : { xuid, launcher: false, pending: false, msgs: [] }),
   send,
+  editMessage,
+  reactMessage,
+  deleteMessage,
   setOpen,
+  closeChat:(id)=>{if(openChat===id)openChat='';},
   setFocus,
   trust,
   clear,

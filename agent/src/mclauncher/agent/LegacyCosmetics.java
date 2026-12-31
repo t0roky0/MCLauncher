@@ -30,7 +30,8 @@ final class LegacyCosmetics {
   private static int texture(String id) throws Exception {
     Integer cached = textures.get(id);
     if (cached != null) return cached;
-    BufferedImage image = ImageIO.read(CosmeticLayer.textureFile(id));
+    BufferedImage image;
+    try (java.io.InputStream in = CosmeticLayer.texture(id)) { image = ImageIO.read(in); }
     ByteBuffer pixels = ByteBuffer.allocateDirect(image.getWidth() * image.getHeight() * 4);
     for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
       int p = image.getRGB(x, y); pixels.put((byte)(p >> 16)).put((byte)(p >> 8)).put((byte)p).put((byte)(p >> 24));
@@ -120,11 +121,11 @@ final class LegacyCosmetics {
         int o = f * 24, pi = (int) mesh.faces[o];
         CosmeticLayer.Part p = pi >= 0 && pi < rotations.length ? mesh.parts.get(pi) : null;
         float[] r = p == null ? null : rotations[pi], n = {mesh.faces[o+1],mesh.faces[o+2],mesh.faces[o+3]};
-        if (r != null) CosmeticLayer.turn(r,n);
+        if (r != null) { CosmeticLayer.turn(r,n); CosmeticLayer.withParents(mesh, rotations, p, n, true); }
         gl("glNormal3f", n[0], n[1], n[2]);
         for (int k=0;k<4;k++) {
           int q=o+4+k*5;float[] v={mesh.faces[q],mesh.faces[q+1],mesh.faces[q+2]};
-          if (r != null) {v[0]-=p.px;v[1]-=p.py;v[2]-=p.pz;CosmeticLayer.turn(r,v);v[0]+=p.px;v[1]+=p.py;v[2]+=p.pz;}
+          if (r != null) {v[0]-=p.px;v[1]-=p.py;v[2]-=p.pz;CosmeticLayer.turn(r,v);v[0]+=p.px;v[1]+=p.py;v[2]+=p.pz;CosmeticLayer.withParents(mesh, rotations, p, v, false);}
           gl("glTexCoord2f",mesh.faces[q+3],mesh.faces[q+4]);gl("glVertex3f",v[0],v[1],v[2]);
         }
       }

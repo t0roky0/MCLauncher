@@ -167,47 +167,100 @@ async function fileMatches(file, size) {
   }
 }
 
-// Streams `url` to `dest`, verifying `size` and `sha1` when given.
-// onBytes(delta) is called as data arrives (and with a negative delta if a
-// failed attempt has to be rolled back), which is what drives the speed
-// read-out in the UI.
-async function download(url, dest, { sha1, size, signal, onBytes, retries = 4, idleTimeout = 30000 } = {}) {
+// Streams `url` to `dest`, verifying `size`, `sha1` and `sha512` when given.
+// onBytes(delta) is called as data arrives (and with a negative delta if what
+// came has to be thrown away), which is what drives the speed read-out in the UI.
+// A connection that breaks keeps what came (dest.part): the next attempt asks
+// only for the rest (a Range request; a .part left by an earlier run counts
+// too), and the hash is checked over the whole file. A server that sends the
+// whole file again, or data that doesn't check out, starts it from nothing.
+async function download(url, dest, { sha1, sha512, size, signal, onBytes, retries = 4, idleTimeout = 30000 } = {}) {
   await fsp.mkdir(path.dirname(dest), { recursive: true });
   const tmp = `${dest}.part`;
+  const count = (n) => { if (onBytes && n) onBytes(n); };
+  let have = await partSize(tmp, size);
+  let counted = 0; // bytes this call has told onBytes about
   let lastErr = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
-    let written = 0;
     const link = linkSignals(signal, idleTimeout);
     try {
-      const res = await fetchVia(url, { headers: { 'User-Agent': userAgent() }, signal: link.signal, redirect: 'follow' });
+      const headers = { 'User-Agent': userAgent() };
+      if (have > 0) headers.Range = `bytes=${have}-`;
+      const res = await fetchVia(url, { headers, signal: link.signal, redirect: 'follow' });
+      if (res.status === 416 && have > 0) {
+        // the part is no prefix of this file: from nothing
+        throw Object.assign(new Error('range not satisfiable'), { restart: true });
+      }
       if (!res.ok) throw new HttpError(res.status, '', url);
+      const m = res.status === 206 ? /bytes (\d+)-/.exec(res.headers.get('content-range') || '') : null;
+      const append = have > 0 && m && Number(m[1]) === have;
+      if (!append && have > 0) {
+        count(-counted);
+        counted = 0;
+        have = 0;
+      }
       const hash = sha1 ? crypto.createHash('sha1') : null;
-      const fh = await fsp.open(tmp, 'w');
+      const hash512 = sha512 ? crypto.createHash('sha512') : null;
+      if (append) {
+        // what's kept goes into the hash first (and into the read-out, if an earlier run left it)
+        for await (const chunk of fs.createReadStream(tmp)) {
+          if (hash) hash.update(chunk);
+          if (hash512) hash512.update(chunk);
+        }
+        if (counted < have) {
+          count(have - counted);
+          counted = have;
+        }
+      }
+      const fh = await fsp.open(tmp, append ? 'a' : 'w');
       try {
         for await (const chunk of res.body) {
           link.rearm();
           await fh.write(chunk);
           if (hash) hash.update(chunk);
-          written += chunk.length;
-          if (onBytes) onBytes(chunk.length);
+          if (hash512) hash512.update(chunk);
+          have += chunk.length;
+          counted += chunk.length;
+          count(chunk.length);
         }
       } finally {
         await fh.close();
       }
-      if (size && written !== size) {
-        throw new Error(`${path.basename(dest)}: размер ${written} вместо ${size}`);
+      if (size && have !== size) {
+        throw Object.assign(new Error(`${path.basename(dest)}: размер ${have} вместо ${size}`), { restart: true });
       }
-      if (hash) {
-        const got = hash.digest('hex');
-        if (got !== String(sha1).toLowerCase()) throw new Error(`${path.basename(dest)}: не совпал SHA-1`);
+      if (hash && hash.digest('hex') !== String(sha1).toLowerCase()) {
+        throw Object.assign(new Error(`${path.basename(dest)}: не совпал SHA-1`), { restart: true });
+      }
+      if (hash512 && hash512.digest('hex') !== String(sha512).toLowerCase()) {
+        throw Object.assign(new Error(`${path.basename(dest)}: не совпал SHA-512`), { restart: true });
       }
       await fsp.rename(tmp, dest);
-      return written;
+      return have;
     } catch (e) {
-      if (onBytes && written) onBytes(-written);
-      await fsp.rm(tmp, { force: true }).catch(() => {});
-      if (signal && signal.aborted) throw abortError();
+      // called off: nothing half-done stays
+      if (signal && signal.aborted) {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+        count(-counted);
+        throw abortError();
+      }
+      if (e.restart) {
+        // wrong data: thrown away, from nothing
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+        count(-counted);
+        counted = 0;
+        have = 0;
+      } else {
+        // a broken connection: what came stays for the next attempt
+        have = await partSize(tmp, size);
+        if (counted > have) {
+          count(have - counted);
+          counted = have;
+        }
+      }
       if (e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 429 && e.status !== 408) {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+        count(-counted);
         throw new Error(`${path.basename(dest)}: ${e.message} (${url})`);
       }
       lastErr = e;
@@ -217,6 +270,16 @@ async function download(url, dest, { sha1, size, signal, onBytes, retries = 4, i
     }
   }
   throw new Error(`${path.basename(dest)}: ${describe(lastErr)}`);
+}
+
+// how much of a file a .part already holds (0: none, or more than the file can be)
+async function partSize(tmp, size) {
+  try {
+    const st = await fsp.stat(tmp);
+    if (st.isFile() && st.size > 0 && (!size || st.size < size)) return st.size;
+    if (st.isFile()) await fsp.rm(tmp, { force: true });
+  } catch { /* none */ }
+  return 0;
 }
 
 // Runs fn over items with at most `limit` in flight. Rejects on the first

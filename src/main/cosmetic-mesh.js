@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const paths = require('./paths');
+const sealed = require('./sealed');
 
 const DEG = Math.PI / 180;
 
@@ -71,7 +72,15 @@ function bake(model) {
     const k = u ? [...turnToGame(u.rot), u.period, u.every, u.dur, u.offset || 0] : [0, 0, 0, 0, 0, 0, 0];
     const e = b.anim && b.anim.blink;
     const s = e ? [e.squash, e.every, e.dur, e.offset || 0] : [0, 0, 0, 0];
-    lines.push(['part', ...p, ...r, ...a, b.anim ? b.anim.period || 0 : 0, b.anim ? b.anim.phase || 0 : 0, ...w, ...k, ...s].map((v, i) => (i ? num(v) : v)).join(' '));
+    // magic: an endless turn (degrees a second) and a soft swell (how much; its period and phase are the part's)
+    const g = b.anim && b.anim.spin ? turnToGame(b.anim.spin) : [0, 0, 0];
+    const q = b.anim && b.anim.pulse ? b.anim.pulse : 0;
+    // a second wave on top of the swing: its turn, period and phase
+    const o = b.anim && b.anim.also;
+    const more = o ? [...turnToGame(o.rot), o.period, o.phase || 0] : [0, 0, 0, 0, 0];
+    // the part it sits in (an ear on a head): turned with it, after its own turn; -1 none (the line's last number)
+    const up = b.parent && index.has(b.parent) && b.parent !== b.name ? index.get(b.parent) : -1;
+    lines.push(['part', ...p, ...r, ...a, b.anim ? b.anim.period || 0 : 0, b.anim ? b.anim.phase || 0 : 0, ...w, ...k, ...s, ...g, q, ...more, up].map((v, i) => (i ? num(v) : v)).join(' '));
   }
   for (const c of model.cubes) {
     const centre = [0, 1, 2].map((i) => (c.from[i] + c.to[i]) / 2);
@@ -108,7 +117,8 @@ function prepare(root) {
   for (const it of index) {
     const model = JSON.parse(fs.readFileSync(src(it.id, 'model.json'), 'utf8'));
     files[`${it.id}.mesh`] = Buffer.from(bake(model));
-    files[`${it.id}.png`] = fs.readFileSync(src(it.id, 'texture.png'));
+    // sealed on disk too (the agent opens it: CosmeticLayer.texture), the same bytes each time
+    files[`${it.id}.mcx`] = sealed.seal(sealed.read(src(it.id, 'texture.png')), { same: true });
   }
   const hash = crypto.createHash('sha256');
   for (const k of Object.keys(files).sort()) hash.update(k).update(files[k]);

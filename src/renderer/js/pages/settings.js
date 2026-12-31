@@ -44,12 +44,12 @@ export function mount(root, params, { go }) {
   const hintBox = h('div.net-hints');
   api('party:network').then((n) => {
     swap(hintBox,
-      n.vpn ? h('div.net-hint.warn', icon('warning'), h('div', h('b', ru ? 'Включён VPN' : 'VPN is on'), h('div', ru ? 'Через VPN часто проходят не все ретрансляторы, а прямое подключение к миру и голос — не проходят. Добавьте «MC Launcher.exe» и «javaw.exe» в исключения VPN (раздельное туннелирование / «в обход»).' : 'A VPN often passes only some relays and blocks direct world and voice connections. Exclude "MC Launcher.exe" and "javaw.exe" from the VPN (split tunnelling).'))) : null,
+      n.vpn ? h('div.net-hint.warn', icon('warning'), h('div', h('b', ru ? 'Обнаружен VPN' : 'VPN detected'), h('div', ru ? 'Доступность лобби зависит от маршрута VPN. Выполните проверку у обоих игроков: нужен общий доступный ретранслятор. После изменения VPN повторите вход в лобби.' : 'Relay availability depends on the VPN route. Run this check on both computers: you need a shared reachable relay. Rejoin the lobby after changing VPN settings.'))) : null,
       n.hotspot ? h('div.net-hint', icon('phone'), h('div', h('b', ru ? 'Интернет с телефона' : 'Phone hotspot'), h('div', ru ? 'У мобильного оператора к вам нельзя подключиться напрямую. Пусть хостом мира будет тот, у кого домашний интернет.' : 'Nobody can connect to you directly on mobile data. Let someone on home internet host the world.'))) : null);
   }).catch(() => {});
   async function runProbe(btn) {
     btn.disabled = true;
-    swap(probeBox, h('div.hint', ru ? 'Проверяем ретрансляторы…' : 'Checking relays…'));
+    swap(probeBox, h('div.hint', ru ? 'Проверяем отправку и получение сообщений…' : 'Checking message delivery…'));
     try {
       const list = await api('party:probe');
       const ok = list.filter((r) => r.ok).length;
@@ -65,7 +65,7 @@ export function mount(root, params, { go }) {
   const probeBtn = button(ru ? 'Проверить' : 'Check', { icon: 'signal', cls: 'btn-sm', onClick: () => runProbe(probeBtn) });
   section('network', 'globe', ru ? 'Соединение с лобби' : 'Lobby connection',
     hintBox,
-    h('div.row.net-probe-head', h('div.grow', h('div.toggle-title', ru ? 'Ретрансляторы лобби' : 'Lobby relays'), h('div.hint', ru ? 'Через них лаунчеры находят друг друга. Сама игра идёт напрямую между компьютерами.' : 'Launchers find each other through them. The game itself goes directly between computers.')), probeBtn),
+    h('div.row.net-probe-head', h('div.grow', h('div.toggle-title', ru ? 'Ретрансляторы лобби' : 'Lobby relays'), h('div.hint', ru ? 'Проверка отправляет тестовое сообщение и ждёт его получения. У всех игроков должна быть актуальная версия лаунчера.' : 'This check sends a test message and waits for its return. All players should use the current launcher version.')), probeBtn),
     probeBox,
     field(ru ? 'Свой ретранслятор (необязательно)' : 'Custom relay (optional)', relay,
       ru ? 'Оставьте пустым для автоматического выбора. Для своего сервера укажите одинаковый адрес у всех игроков. Изменение применяется после повторного входа в лобби.' : 'Leave empty for automatic selection. Use the same custom address on every launcher. Rejoin the lobby to apply.'),
@@ -107,10 +107,18 @@ export function mount(root, params, { go }) {
     save({ jvmArgs: jvm.value });
   } });
 
+  // memory picked per installation (main/tuning.js): the slider only when it's off
+  const memField = field(t('settings.memory'), h('div', memSlider, memHint));
+  memField.hidden = c.autoMemory !== false;
+  const autoMem = toggleRow(t('settings.autoMemory'), t('settings.autoMemoryHint'), c.autoMemory !== false, (v) => {
+    memField.hidden = v;
+    save({ autoMemory: v });
+  });
   const game = section(
     'game', 'play', t('settings.game'),
     field(t('settings.gameDir'), h('div.row', h('div.grow', dirInput), dirBrowse), t('settings.gameDirHint')),
-    field(t('settings.memory'), h('div', memSlider, memHint)),
+    autoMem,
+    memField,
     field(t('settings.resolution'), h('div.res-row', wInput, h('span.x', '×'), hInput)),
     toggleRow(t('settings.fullscreen'), null, c.fullscreen, (v) => save({ fullscreen: v })),
     toggleRow(t('settings.gameSkins'), t('settings.gameSkinsHint'), c.gameSkins !== false, (v) => save({ gameSkins: v })),
@@ -299,57 +307,6 @@ export function mount(root, params, { go }) {
       go('settings', { t: Date.now() });
     } })),
   );
-
-  // ---- activation codes -------------------------------------------------------------------
-  const codeInput = input({ placeholder: 'MCL-XXXX-XXXX-XXXX', maxLength: 24 });
-  codeInput.classList.add('code-input');
-  const codeResult = h('div.code-result');
-  const codeErrors = {
-    format: ru ? 'Код выглядит так: MCL-XXXX-XXXX-XXXX.' : 'A code looks like MCL-XXXX-XXXX-XXXX.',
-    unknown: ru ? 'Такого кода нет. Проверьте, что он введён без ошибок.' : 'No such code. Check it was typed correctly.',
-    used: ru ? 'Этот код уже активирован.' : 'This code has already been used.',
-    device: ru ? 'Этот набор уже активирован в вашем лаунчере. Код не потрачен — можно отдать его другу.' : 'This set is already activated in your launcher. The code is not spent — give it to a friend.',
-    limit: ru ? 'Слишком много неверных кодов. Попробуйте через 10 минут.' : 'Too many wrong codes. Try again in 10 minutes.',
-    update: ru ? 'Этот код для новой версии лаунчера. Обновите лаунчер — код не потрачен.' : 'This code needs a newer launcher. Update it — the code is not spent.',
-    offline: ru ? 'Нет связи с сервером активации. Проверьте интернет и попробуйте ещё раз.' : 'Can’t reach the activation server. Check the internet and try again.',
-  };
-  async function redeemCode() {
-    const code = codeInput.value.trim();
-    if (!code) return codeInput.focus();
-    codeBtn.disabled = true;
-    swap(codeResult, h('div.hint', ru ? 'Проверяем код…' : 'Checking the code…'));
-    try {
-      const r = await api('cosmetics:redeem', code);
-      if (r.ok) {
-        const title = r.title ? (ru ? r.title.ru : r.title.en) : ru ? 'Награда' : 'Reward';
-        const names = r.items.map((it) => (ru ? it.name : it.nameEn)).join(', ');
-        // coins: on the balance (the shop), nothing to put on
-        if (r.added) swap(codeResult, h('div.code-ok', icon('check'), h('div', h('b', `${ru ? 'Активировано' : 'Activated'}: +${r.added} ${ru ? 'монет' : 'coins'}`), h('div.hint', ru ? 'Монеты уже на счёте — их видно в «Магазине».' : 'The coins are on your balance — see the Shop.'))),
-          button(ru ? 'Открыть «Магазин»' : 'Open the Shop', { icon: 'shop', cls: 'btn-sm', onClick: () => go('shop') }));
-        else swap(codeResult, h('div.code-ok', icon('check'), h('div', h('b', `${ru ? 'Активировано' : 'Activated'}: ${title}`), names ? h('div.hint', names) : null)),
-          button(ru ? 'Открыть в «Скинах»' : 'Open in Skins', { icon: 'hanger', cls: 'btn-sm', onClick: () => go('skins') }));
-        codeInput.value = '';
-        toast(`${ru ? 'Активировано' : 'Activated'}: ${title}`, { kind: 'ok' });
-      } else {
-        swap(codeResult, h('div.code-bad', icon('warning'), h('div', codeErrors[r.error] || codeErrors.unknown)));
-      }
-    } catch (e) {
-      swap(codeResult, h('div.code-bad', icon('warning'), h('div', e.message)));
-    }
-    codeBtn.disabled = false;
-  }
-  const codeBtn = button(ru ? 'Активировать' : 'Activate', { icon: 'key', onClick: redeemCode });
-  codeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') redeemCode(); });
-  // a code from the site's link: filled in and in view, activated by the player's own click
-  if (params && params.redeem && /^[A-Z0-9-]{4,32}$/.test(params.redeem)) {
-    codeInput.value = params.redeem;
-    setTimeout(() => { codeInput.scrollIntoView({ block: 'center', behavior: 'smooth' }); codeBtn.focus(); }, 300);
-    swap(codeResult, h('div.hint', ru ? 'Код с сайта. Нажмите «Активировать».' : 'A code from the site. Press “Activate”.'));
-  }
-  section('codes', 'key', ru ? 'Код активации' : 'Activation code',
-    h('div.hint', { style: { marginBottom: '10px' } }, ru ? 'Код даёт косметику или другие награды. Каждый код срабатывает только один раз.' : 'A code gives cosmetics or other rewards. Each code works only once.'),
-    h('div.row.code-row', codeInput, codeBtn),
-    codeResult);
 
   // ---- account ------------------------------------------------------------------------------
   section(

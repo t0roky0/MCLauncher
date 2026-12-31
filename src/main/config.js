@@ -67,22 +67,16 @@ function defaultOverlay() {
 }
 
 // The overlay's game settings (Java and Bedrock alike, src/main/game-comfort.js):
-// full brightness, a zoom on a key (held; the wheel while held), VSync as the
+// VSync as the
 // game has it or forced on/off, sprinting by itself, no fire over the screen.
-// zoomKey: the key's KeyboardEvent.code (game-comfort.js knows each game's number for it).
 function defaultGame() {
-  return { fullbright: false, zoom: true, zoomKey: 'KeyC', zoomLevel: 4, zoomSmooth: true, vsync: 'game', autoSprint: false, noFire: false };
+  return { vsync: 'game', autoSprint: false, noFire: false };
 }
 
 function sanitizeGame(v) {
   const o = v && typeof v === 'object' ? v : {};
   const d = defaultGame();
   return {
-    fullbright: !!o.fullbright,
-    zoom: o.zoom !== false,
-    zoomKey: typeof o.zoomKey === 'string' && /^[A-Za-z0-9]{1,16}$/.test(o.zoomKey) ? o.zoomKey : d.zoomKey,
-    zoomLevel: Number.isFinite(Number(o.zoomLevel)) ? Math.max(1.5, Math.min(10, Math.round(Number(o.zoomLevel) * 10) / 10)) : d.zoomLevel,
-    zoomSmooth: o.zoomSmooth !== false,
     vsync: ['game', 'on', 'off'].includes(o.vsync) ? o.vsync : d.vsync,
     autoSprint: !!o.autoSprint,
     noFire: !!o.noFire,
@@ -131,6 +125,22 @@ function sanitizeOverlay(v) {
   };
 }
 
+// Skins → Looks: a skin, a cape and the cosmetics worn together, saved under a
+// name and put on with one click (ids only — what they point at may be gone)
+const LOOK_ID = /^[\w.:-]{1,80}$/;
+function sanitizeOutfits(v) {
+  const id = (x) => (typeof x === 'string' && LOOK_ID.test(x) ? x : '');
+  return (Array.isArray(v) ? v : []).slice(0, 24).filter((o) => o && typeof o === 'object' && id(o.id)).map((o) => ({
+    id: id(o.id),
+    name: String(o.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 32) || '—',
+    account: id(o.account),
+    skin: id(o.skin),
+    cape: id(o.cape),
+    cosmetics: Object.fromEntries(['head', 'back', 'pet'].map((slot) => [slot, id(o.cosmetics && o.cosmetics[slot])])),
+    at: Number.isFinite(Number(o.at)) ? Number(o.at) : 0,
+  }));
+}
+
 function sanitizeVoice(v) {
   const d = defaultVoice();
   const o = v && typeof v === 'object' ? v : {};
@@ -169,6 +179,8 @@ function defaults() {
     javaPath: '',
     ramMb: defaultRamMb(),
     jvmArgs: DEFAULT_JVM_ARGS,
+    // memory and the collector picked per installation (tuning.js); off: the slider below
+    autoMemory: true,
     windowWidth: 854,
     windowHeight: 480,
     fullscreen: false,
@@ -318,13 +330,16 @@ function sanitize(raw) {
   for (const a of c.accounts) if (a.javaNick !== undefined && !NICK.test(String(a.javaNick))) delete a.javaNick;
   if (!c.accounts.some((a) => a.id === c.activeAccount)) c.activeAccount = c.accounts[0] ? c.accounts[0].id : '';
   c.ramMb = Math.max(512, Math.min(65536, Number(c.ramMb) || defaultRamMb()));
+  if (/^\w+:\/\/(?:[^@/]+@)?5\.39\.250\.200(?::|\/|$)/i.test(c.partyRelay || '')) c.partyRelay = '';
+  delete c.emoteVolume; // Retired: lobby emotes are silent.
   c.voice = sanitizeVoice(c.voice);
   c.overlay = sanitizeOverlay(c.overlay);
   c.game = sanitizeGame(c.game);
+  c.outfits = sanitizeOutfits(c.outfits);
   c.partyFriends = c.partyFriends !== false;
   if (!c.msClientId) c.msClientId = DEFAULT_CLIENT_ID;
   if (!/^(#[0-9a-f]{6})?$/i.test(String(c.accentColor || ''))) c.accentColor = '';
-  for (const k of ['gameSkins', 'discord', 'discordServer', 'discordJoin']) c[k] = c[k] !== false;
+  for (const k of ['gameSkins', 'discord', 'discordServer', 'discordJoin', 'autoMemory']) c[k] = c[k] !== false;
   // skins became per account: the one Bedrock wore belongs to whoever was active
   const active = c.accounts.find((a) => a.id === c.activeAccount);
   if (active && c.bedrockSkin && !active.skin) active.skin = c.bedrockSkin;
@@ -389,6 +404,7 @@ const EDITABLE = new Set([
   'fullscreen', 'gamePriority', 'closeToTray', 'hideOnLaunch', 'showConsole', 'autostart', 'notifications', 'notifyFriends', 'notifyMessages',
   'inAppLogin', 'accentColor', 'sheen', 'reduceMotion', 'selectedInstall', 'lobbyParticles',
   'bedrockAutoSkin', 'bedrockProfile', 'bedrockCosmetics', 'voice', 'overlay', 'game', 'partyFriends', 'partyRelay', 'gameSkins', 'discord', 'discordServer', 'discordJoin',
+  'outfits', 'autoMemory',
 ]);
 
 // Settings coming from the renderer: only whitelisted keys, so a page can

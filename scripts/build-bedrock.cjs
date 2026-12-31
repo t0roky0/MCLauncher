@@ -8,4 +8,4 @@ run(['-S',path.join(root,'bedrock-native'),'-B',build,'-G','Visual Studio 17 202
 run(['--build',build,'--config','Release']);
 const target=path.join(root,'assets','bedrock');fs.mkdirSync(target,{recursive:true});
 const files={};for(const name of ['mcl-bedrock.dll','mcl-bedrock-loader.exe']){const bytes=fs.readFileSync(path.join(build,'Release',name));files[name]={sha256:crypto.createHash('sha256').update(bytes).digest('hex'),size:bytes.length};fs.writeFileSync(path.join(target,name),bytes);}
-fs.writeFileSync(path.join(target,'manifest.json'),JSON.stringify({protocol:1,moduleVersion:'0.5.0',packages:['1.26.5203.0'],adaptive:true,files},null,2)+'\n');
+fs.writeFileSync(path.join(target,'manifest.json'),JSON.stringify({protocol:1,moduleVersion:'0.6.1',packages:['1.26.5203.0','1.26.6301.0'],adaptive:true,files},null,2)+'\n');

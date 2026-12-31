@@ -1,15 +1,6 @@
 'use strict';
-// The launcher updates itself from our own server (server/setup-updates.sh):
-// electron-updater reads latest.yml there and fetches the new installer in
-// the background (after the first update, only the parts that changed — by
-// the installers' blockmaps); it goes in when the launcher is closed, or now,
-// from the toast's button (and the launcher starts again).
-//
-// Nothing is installed without our own signature: scripts/release.cjs signs
-// each installer (its version and SHA-512) with a key that stays on the
-// release PC. The server could be someone else's after a break-in and the
-// connection is plain HTTP — a file that isn't ours, or an older one passed
-// off as new, is thrown away.
+// Download updates from GitHub Releases. Verify the signed version and file
+// checksum before allowing installation on exit or from the update prompt.
 
 const { app } = require('electron');
 const crypto = require('crypto');
@@ -17,8 +8,8 @@ const fs = require('fs');
 const log = require('./log');
 
 // MCL_UPDATE_FEED: a test's own server instead (and allowed with a test data folder)
-const FEED = process.env.MCL_UPDATE_FEED || 'http://relay.example.com:8080/';
-// the release key's public half (the private one: %USERPROFILE%\.mclauncher-release)
+const FEED = process.env.MCL_UPDATE_FEED || 'https://github.com/t0roky0/MCLauncher/releases/latest/download/';
+// Public verification key; the private signing key stays on the release PC.
 const PUBLIC_KEY = 'MCowBQYDK2VwAyEAkWbxViS9V7w2J1LgvJrzJ7VDjVpgXcjzsmkXvX/Rwqs=';
 const FIRST_CHECK = 20 * 1000;
 const EVERY = 4 * 60 * 60 * 1000;

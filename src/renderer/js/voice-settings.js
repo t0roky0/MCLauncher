@@ -31,7 +31,6 @@ const TABS = (kind) => kind === 'overlay' ? [
   { id: 'send', icon: 'signal', label: L('Передача', 'Talking'), hint: L('Когда вас слышно', 'When you are heard') },
   { id: 'hear', icon: 'headset', label: L('Звук', 'Sound'), hint: L('Наушники и колонки', 'Headphones, speakers') },
   { id: 'game', icon: 'gamepad', label: L('Голос в игре', 'In-game voice'), hint: L('Игроки рядом', 'Players nearby') },
-  { id: 'lobby', icon: 'friends', label: L('Голос лобби', 'Lobby voice'), hint: L('Все в лобби', 'Everyone in the lobby') },
 ];
 
 // A level meter 0..60 with the voice threshold mark.
@@ -272,22 +271,6 @@ export function voiceSettingsView({ kind = 'voice', tab = kind === 'overlay' ? '
     ];
   }
 
-  function lobbyTab() {
-    const p = store.get('party') || {};
-    const s = voice.voiceState();
-    const action = !p.active
-      ? h('div.hint', L('Сначала создайте лобби или войдите в него — тогда здесь появится кнопка.', 'Create or join a lobby first — the button appears here then.'))
-      : s.on
-        ? button(L('Выйти из голосового лобби', 'Leave lobby voice'), { icon: 'hangup', onClick: () => { voice.leave(); render(); } })
-        : button(s.joining ? L('Подключаем…', 'Connecting…') : L('Войти в голосовой лобби', 'Join lobby voice'), { icon: 'mic', variant: 'primary', disabled: s.joining, onClick: () => voice.join().then(render).catch((e) => toast(e.message, { kind: 'error' })) });
-    return [
-      section(L('Как это работает', 'How it works'),
-        h('div.hint.vs-explain', L('Общий канал со всеми в лобби — слышно всех, где бы они ни были: в меню, в другом мире или на сервере. Входите кнопкой; связь продолжается и в игре.', 'One channel with everyone in the lobby, wherever they are: menu, another world or a server. Join with the button; it keeps going in game.'))),
-      section(L('Голосовой лобби', 'Lobby voice'), h('div.row.vs-row', action)),
-      section(null, h('div.hint', L('Если вы одновременно в лобби и в мире с друзьями, в игре слышно и тех, кто рядом, и лобби.', 'In a lobby and a world at once, you hear both the lobby and players nearby.'))),
-    ];
-  }
-
   // The overlay: a live preview of the real overlay page in a frame (drag the
   // parts right there), and what it shows.
   function overlayTab() {
@@ -456,7 +439,7 @@ export function voiceSettingsView({ kind = 'voice', tab = kind === 'overlay' ? '
     for (const fn of cleanup.splice(0)) fn();
     renderNav();
     renderTop();
-    const build = { mic: micTab, send: sendTab, hear: hearTab, game: gameTab, lobby: lobbyTab, overlay: overlayTab, news: newsTab, video: videoTab, replay: replayTab, keys: keysTab }[current] || (kind === 'overlay' ? overlayTab : micTab);
+    const build = { mic: micTab, send: sendTab, hear: hearTab, game: gameTab, overlay: overlayTab, news: newsTab, video: videoTab, replay: replayTab, keys: keysTab }[current] || (kind === 'overlay' ? overlayTab : micTab);
     swap(pane, build());
     paintLive();
   }
@@ -473,7 +456,7 @@ export function voiceSettingsView({ kind = 'voice', tab = kind === 'overlay' ? '
   }
 
   const timer = setInterval(paintLive, 60);
-  const offs = [store.on('party', () => { if (current === 'lobby') render(); })];
+  const offs = [];
   render();
   return {
     el,
