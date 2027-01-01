@@ -208,10 +208,11 @@ textarea.input { height: auto; min-height: 76px; padding: 10px 12px; resize: ver
 .row { display: flex; gap: 10px; align-items: center; }
 .row > .grow { flex: 1; min-width: 0; }
 
-.dropdown { height: 38px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: #211f1e; border: 2px solid var(--line-2); color: var(--text); text-align: left; cursor: pointer; transition: border-color 0.15s; }
+.dropdown { height: 38px; width: 100%; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: #211f1e; border: 2px solid var(--line-2); color: var(--text); text-align: left; cursor: pointer; transition: border-color 0.15s; }
 .dropdown:hover { border-color: var(--line-3); }
 .dropdown:disabled { color: var(--faint); cursor: default; }
-.dropdown .dd-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dropdown > * { flex-shrink: 0; }
+.dropdown .dd-label { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dropdown .dd-label.placeholder { color: var(--faint); }
 .dropdown .dd-caret { color: var(--dim); }
 
@@ -1668,7 +1669,10 @@ html.reduce-motion :is(.qd-inner, .qd-go, .qd-card, .qr-card, .qr-tilt, .qr-halo
 .lobby-event.compact .lobby-event-show { display: none; }
 
 /* ---- Mods (pages/mods.js, Modrinth): the installation on top, the catalogue's cards, the mods folder's rows, a mod's page ---- */
-.mods-picker { display: flex; align-items: center; gap: 8px; width: 340px; }
+.mods-picker { display: flex; align-items: center; gap: 8px; flex: 0 1 340px; min-width: 0; }
+.page-head:has(.mods-picker) > .btn { flex: none; }
+.mods-install { flex: 1 1 0; }
+.page-head:has(.mods-picker) > .btn { height: 34px; }
 /* the block at its own 32x36 (scaled to 28x32 it lost rows and columns of pixels: blurry) */
 .mods-picker .mods-block { flex: none; width: 32px; height: 36px; margin: -2px 0; image-rendering: pixelated; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.45)); }
 .mods-install { height: 34px; }
@@ -1739,6 +1743,14 @@ html.reduce-motion :is(.qd-inner, .qd-go, .qd-card, .qr-card, .qr-tilt, .qr-halo
 .mods-empty-title { font: 22px/24px var(--font-px2); color: #fff; }
 .mods-more { display: flex; margin: 14px auto 0; }
 .mods-list { display: flex; flex-direction: column; gap: 6px; }
+/* Keep the drop frame in the visible list viewport, including an empty folder. */
+.mods-body:has(.mods-installed) { overflow: hidden; }
+.mods-content:has(.mods-installed), .mods-installed { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.mods-installed > .mods-toolbar { flex: none; }
+.mods-drop-target { position: relative; flex: 1; min-height: 100px; }
+.mods-drop-target > .mods-list, .mods-drop-target > .mods-empty { height: 100%; overflow: auto; }
+.mods-drop-zone { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; pointer-events: none; border: 2px dashed var(--acc-line); background: #171417; color: var(--acc-text); opacity: 0; visibility: hidden; transition: opacity 0.12s, visibility 0.12s; }
+.mods-drop-zone.show { opacity: 1; visibility: visible; }
 .mods-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 8px; background: #1c1b1a; border: 2px solid var(--line); transition: opacity 0.2s; }
 .mods-row .mod-icon { width: 40px; height: 40px; }
 .mods-row.off { opacity: 0.55; }
@@ -1765,7 +1777,7 @@ html.reduce-motion :is(.qd-inner, .qd-go, .qd-card, .qr-card, .qr-tilt, .qr-halo
 .mods-none { flex: 1; font-size: 13px; color: var(--bad, #e06060); }
 .mods-detail-body { max-height: 240px; overflow: auto; padding-right: 6px; font-size: 13px; line-height: 19px; color: var(--text-2); }
 .mods-detail-body p { margin: 0 0 9px; }
-@media (max-width: 900px) { .mods-picker { width: 240px; } .mods-sort { width: 150px; } }
+@media (max-width: 900px) { .mods-picker { flex-basis: 240px; } .mods-sort { width: 150px; } }
 @media (prefers-reduced-motion: reduce) { .mods-card { transition: none; } .mods-card:hover { transform: none; } }
 /* the Shaders tab: the installation's shader packs as chips above the catalogue; the Modpacks tab's "open a file" */
 .mods-shaders { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
@@ -1862,3 +1874,22 @@ html.reduce-motion :is(.qd-inner, .qd-go, .qd-card, .qr-card, .qr-tilt, .qr-halo
 .lobby-dock [hidden] { display: none !important; }
 .party-dock.left { left: 14px; right: auto; bottom: 66px; }
 @media (max-width: 1100px) { .lobby-dock { bottom: 48px; } .party-dock.left { bottom: 100px; } }
+
+/* ---- short and narrow windows: the skin preview and its tools are never cut off ---- */
+.stage-card { overflow-y: auto; }
+.stage-card > .stage { flex: 1 0 auto; }
+.stage-controls { flex: none; }
+.av-pane-tools, .av-pane-tools .import-row { min-width: 0; flex-wrap: wrap; }
+@media (max-height: 660px) {
+  .stage { min-height: 176px; }
+  .stage-controls { padding: 8px 10px; gap: 6px; }
+  .stage-hint { display: none; }
+  .av-loadout { display: grid; grid-template-columns: repeat(2, 32px); gap: 3px; }
+  .av-lo { width: 32px; height: 32px; }
+  .av-lo img, .av-lo.skins img { width: 22px; height: 22px; }
+  .av-lo.capes img { width: 16px; height: 24px; }
+}
+@media (max-width: 800px) {
+  .skins-page .page-body { grid-template-columns: 260px minmax(0, 1fr); gap: 10px; }
+  .av-editor { grid-template-columns: 76px minmax(0, 1fr); }
+}

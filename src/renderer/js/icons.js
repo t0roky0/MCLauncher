@@ -985,7 +985,18 @@ function fillPath(svg, d, fill, opacity) {
 // icon('gear') → <svg> at 2x; icon('winClose') → 1x; icon('creative') → the
 // colour sprite.
 export function icon(name, { scale, cls } = {}) {
-  if(['creative','survival','hardcore','hardcore-dead'].includes(name)){const img=document.createElement('img');img.src='mcl://app/assets/images/world-modes/'+name+'.png';img.alt='';img.className='px-icon world-mode-icon'+(cls?' '+cls:'');img.width=img.height=12*(scale||2);img.style.imageRendering='pixelated';return img;}
+  if (['creative', 'survival', 'hardcore', 'hardcore-dead'].includes(name)) {
+    const img = document.createElement('img');
+    img.src = `mcl://app/assets/images/world-modes/${name}.png`;
+    img.alt = '';
+    img.className = `px-icon world-mode-icon${cls ? ` ${cls}` : ''}`;
+    img.width = img.height = 12 * (scale || 2);
+    // These are 540px illustrations, not native 12px sprites. Filter their
+    // reduction so thin outlines and highlights survive at badge size.
+    img.style.imageRendering = 'auto';
+    img.draggable = false;
+    return img;
+  }
   if (!ICONS[name] && !SPRITES[name]) name = 'info';
   const { w, h, paths } = pathsFor(name);
   const svg = pixelSvg(w, h, scale || (SCALE_ONE.has(name) ? 1 : 2), cls);

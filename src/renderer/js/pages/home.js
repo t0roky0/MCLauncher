@@ -398,7 +398,7 @@ export function mount(root, params, { go }) {
     if (e.isBedrock) return e.mcVersion ? `Bedrock ${e.mcVersion}  ·  Microsoft Store` : 'Bedrock  ·  Microsoft Store';
     if (e.isDefault) return `${t('home.latest')}  ·  ${t('home.alwaysAvailable')}`;
     let s = e.mcVersion;
-    if (e.loader !== 'vanilla') s += `  ·  ${LOADER_NAME[e.loader]} ${String(e.loaderVersion).split(' ')[0]}`;
+    if (e.loader !== 'vanilla') s += `  ·  ${LOADER_NAME[e.loader]}${e.loaderVersion ? ` ${String(e.loaderVersion).split(' ')[0]}` : ''}`;
     return s;
   }
 

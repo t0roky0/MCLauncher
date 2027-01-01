@@ -24,6 +24,7 @@ test('shop showcase: dragging stops auto rotation, refresh preserves the canvas,
     setAnimation() {}
     setSkin() { return Promise.resolve(); }
     setCosmetics() { return Promise.resolve(); }
+    reveal() {}
     resize(w, h) { this.viewer.camera.aspect = w / h; }
     dispose() { this.disposed = true; }
   }

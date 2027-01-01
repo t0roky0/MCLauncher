@@ -99,6 +99,9 @@ function main() {
     return m ? party.normalize(m[1]) || '' : '';
   }
   pendingInvite = inviteFrom(process.argv);
+  const fileAssoc = require('./file-assoc');
+  let pendingPack = fileAssoc.packFromArgv(process.argv.slice(1));
+  app.whenReady().then(() => fileAssoc.register({ app, paths: require('./paths'), log }));
   if (app.isPackaged) app.setAsDefaultProtocolClient('mclauncher');
 
   function send(channel, payload) {
@@ -432,6 +435,11 @@ function main() {
     showMain();
     const code = inviteFrom(argv);
     if (code) send('party:invite', code);
+    const pack = fileAssoc.packFromArgv(argv.slice(1));
+    if (pack) {
+      pendingPack = pack;
+      send('mods:openFile');
+    }
   });
   app.on('before-quit', () => {
     quitting = true;
@@ -487,6 +495,11 @@ function main() {
       keepAlive: (on) => {
         if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.setBackgroundThrottling(!on && !party.state().active);
         return true;
+      },
+      takePack: () => {
+        const f = pendingPack;
+        pendingPack = '';
+        return f;
       },
       takeInvite: () => {
         const c = pendingInvite;

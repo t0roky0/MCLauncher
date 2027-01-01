@@ -330,6 +330,7 @@ function register(ctx) {
   handle('mods:project', (e, id) => require('./mods').project(modId(id)));
   handle('mods:versions', (e, id, installId) => require('./mods').versions(modId(id), installId ? str(installId, 128) : ''));
   handle('mods:installed', (e, installId) => require('./mods').installed(str(installId, 128)));
+  handle('mods:importLocal', (e, installId, files) => require('./mods').importLocal(str(installId, 128), files));
   handle('mods:install', (e, installId, projectId, versionId) => require('./mods').install(str(installId, 128), modId(projectId), { versionId: versionId ? modId(versionId) : '' }));
   handle('mods:update', (e, installId, file) => require('./mods').update(str(installId, 128), str(file, 260)));
   handle('mods:remove', (e, installId, file) => require('./mods').remove(str(installId, 128), str(file, 260)));
@@ -365,6 +366,17 @@ function register(ctx) {
     const r = await dialog.showOpenDialog(winOf(e), { title: 'Открыть сборку', properties: ['openFile'], filters: [{ name: 'Modrinth modpack', extensions: ['mrpack'] }] });
     if (r.canceled || !r.filePaths || !r.filePaths[0]) return null;
     return require('./mods').installPackFile(r.filePaths[0]);
+  });
+  // a .mrpack opened by double click: the window only learns its name, the path stays here
+  let offered = '';
+  handle('mods:offeredPack', () => {
+    offered = ctx.takePack() || offered;
+    return offered ? require('path').basename(offered) : '';
+  });
+  handle('mods:installOffered', (e, yes) => {
+    const file = offered;
+    offered = '';
+    return yes && file ? require('./mods').installPackFile(file) : null;
   });
   handle('mods:cancel', () => require('./mods').cancel());
   handle('mods:job', () => require('./mods').job());

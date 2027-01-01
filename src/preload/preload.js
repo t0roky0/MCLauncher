@@ -2,7 +2,7 @@
 // The renderer's only door to the main process: a whitelisted invoke() and
 // on() under window.mcl. No Node, no ipcRenderer, no arbitrary channels.
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const CALLS = /^(win|app|console|config|accounts|installs|versions|game|worlds|servers|skins|friends|log|java|bedrock|party|tunnel|messages|stickers|gifs|nearby|voice|cosmetics|shop|net|profile|profiles|fixer|quests|mods):[A-Za-z]+$/;
 // fire-and-forget messages: the tunnel's bytes, too many for invoke round trips
@@ -39,6 +39,7 @@ const EVENTS = new Set([
   'quests:claimed',
   'mods:progress',
   'mods:changed',
+  'mods:openFile',
   'party:chat',
   'party:chatUpdate',
   'party:chatDelete',
@@ -81,4 +82,11 @@ function send(channel, ...args) {
   ipcRenderer.send(channel, ...args);
 }
 
-contextBridge.exposeInMainWorld('mcl', { invoke, on, send, platform: process.platform });
+// File.path is no longer available in Electron. Resolve native drag-and-drop
+// Files here without exposing filesystem access to the page.
+function importModFiles(installId, files) {
+  if (!Array.isArray(files) || !files.length || files.length > 256) throw new Error('Drop between 1 and 256 mod files.');
+  return invoke('mods:importLocal', installId, files.map(file => webUtils.getPathForFile(file)));
+}
+
+contextBridge.exposeInMainWorld('mcl', { invoke, on, send, importModFiles, platform: process.platform });

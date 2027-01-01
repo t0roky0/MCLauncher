@@ -127,7 +127,11 @@ export function mount(root, params = {}, { go }) {
     if (/cancel/i.test(String(err && err.message))) {
       jobFile.textContent = t('mods.cancelled');
       toast(t('mods.cancelled'), { kind: 'info' });
-    } else toast(err.message, { kind: 'error' });
+    } else {
+      toast(err.message, { kind: 'error' });
+      // toasts are not drawn inside the window any more: say it here too
+      confirmDialog(tr('Не получилось', 'Something went wrong'), err.message, { ok: 'OK', danger: false });
+    }
   }
   function jobEnd(ok) {
     if (job.hidden) return;
@@ -147,6 +151,68 @@ export function mount(root, params = {}, { go }) {
   const body = h('div.page-body.mods-body', tabsEl, job, content);
   root.append(body);
 
+  const dropZone = h('div.mods-drop-zone', { 'aria-hidden': 'true' }, icon('folder', { scale: 8 }));
+  let dragDepth = 0;
+  let disposed = false;
+  const resetDrop = () => { dragDepth = 0; dropZone.classList.remove('show'); };
+  const hasFiles = event => Array.from(event.dataTransfer?.types || []).includes('Files');
+  const dropTarget = event => event.target.closest?.('.mods-drop-target');
+  const canDrop = () => state.tab === 'installed' && current() && !state.installing.size;
+  content.addEventListener('dragenter', event => {
+    if (!hasFiles(event) || !dropTarget(event) || !canDrop()) return;
+    event.preventDefault();
+    dragDepth++;
+    dropZone.classList.add('show');
+  });
+  content.addEventListener('dragover', event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    const allowed = !!dropTarget(event) && canDrop();
+    event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+    if (allowed) dropZone.classList.add('show');
+    else resetDrop();
+  });
+  content.addEventListener('dragleave', event => {
+    if (!hasFiles(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) resetDrop();
+  });
+  content.addEventListener('drop', async event => {
+    event.preventDefault();
+    const target = dropTarget(event);
+    resetDrop();
+    if (!target || !canDrop()) return;
+    const files = Array.from(event.dataTransfer?.files || []);
+    if (!files.length) return;
+    const installId = state.installId;
+    state.installing.add('local-files');
+    target.setAttribute('aria-busy', 'true');
+    try {
+      const result = await window.mcl.importModFiles(installId, files);
+      if (disposed) return;
+      if (state.installId === installId) state.installed = result.list;
+      const parts = [];
+      if (result.added.length) parts.push(tr(`Добавлено модов: ${result.added.length}`, `Mods added: ${result.added.length}`));
+      if (result.skipped.length) parts.push(tr(`Уже есть: ${result.skipped.length}`, `Already present: ${result.skipped.length}`));
+      if (result.rejected.length) parts.push(tr(`Не удалось добавить: ${result.rejected.map(f => f.file || '?').join(', ')}. Нужны файлы .jar.`, `Could not add: ${result.rejected.map(f => f.file || '?').join(', ')}. Use .jar files.`));
+      toast(parts.join(' · '), { kind: result.rejected.length ? 'warn' : result.added.length ? 'ok' : 'info', timeout: 8000 });
+    } catch (error) {
+      if (!disposed) toast(error.message, { kind: 'error' });
+    } finally {
+      state.installing.delete('local-files');
+      if (!disposed) { renderTabs(); renderContent(); }
+    }
+  });
+  window.addEventListener('blur', resetDrop);
+  window.addEventListener('dragend', resetDrop);
+  window.addEventListener('drop', resetDrop);
+  life.add(() => {
+    disposed = true;
+    window.removeEventListener('blur', resetDrop);
+    window.removeEventListener('dragend', resetDrop);
+    window.removeEventListener('drop', resetDrop);
+  });
+
   function renderPicker() {
     const list = installs();
     if (!list.length) {
@@ -159,6 +225,7 @@ export function mount(root, params = {}, { go }) {
       refresh();
     }, { cls: 'mods-install' });
     const e = current();
+    if (e) dd.dataset.tip = `${e.name} · ${e.mcVersion} ${LOADER_NAME[e.loader]}`;
     swap(pickerBox, e ? h('img.mods-block', { src: blockUrl(e.iconId), alt: '' }) : null, dd);
   }
 
@@ -666,8 +733,9 @@ export function mount(root, params = {}, { go }) {
       button(t('mods.share'), { icon: 'upload', cls: 'btn-sm', title: t('mods.shareTip'), onClick: exportPack }),
       button(t('mods.openFolder'), { icon: 'folder', cls: 'btn-sm', onClick: () => api('app:openFolder', 'instance', e.id, 'mods') }));
     if (!state.installed.length) {
-      return h('div', head, h('div.mods-empty.big', icon('block', { scale: 4 }), h('div.mods-empty-title', t('mods.emptyTitle')), h('div', t('mods.emptyText')),
-        button(t('mods.toCatalog'), { icon: 'search', variant: 'primary', onClick: () => { state.tab = 'catalog'; renderTabs(); search(); } })));
+      return h('div.mods-installed', head, h('div.mods-drop-target',
+        h('div.mods-empty.big', icon('block', { scale: 4 }), h('div.mods-empty-title', t('mods.emptyTitle')), h('div', t('mods.emptyText')),
+          button(t('mods.toCatalog'), { icon: 'search', variant: 'primary', onClick: () => { state.tab = 'catalog'; renderTabs(); search(); } })), dropZone));
     }
     const rows = state.installed.map((f) => {
       const name = f.project ? f.project.title : f.file.replace(/\.jar(\.disabled)?$/i, '');
@@ -681,7 +749,7 @@ export function mount(root, params = {}, { go }) {
         h('label.mods-row-switch', { 'data-tip': f.enabled ? t('mods.on') : t('mods.off') }, sw),
         button(null, { icon: 'trash', cls: 'btn-sm btn-icon', title: t('common.delete'), onClick: () => removeMod(f, name) }));
     });
-    return h('div', head, h('div.mods-list', rows));
+    return h('div.mods-installed', head, h('div.mods-drop-target', h('div.mods-list', rows), dropZone));
   }
 
   async function act(channel, file, name) {
@@ -719,6 +787,7 @@ export function mount(root, params = {}, { go }) {
 
   // ---- the page ---------------------------------------------------------------------------------
   function renderContent() {
+    resetDrop();
     if (state.tab === 'installed') {
       swap(content, installedView());
       return;

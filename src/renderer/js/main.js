@@ -3,7 +3,7 @@ import { h, swap } from './dom.js';
 import { t, setLang } from './i18n.js';
 import { icon } from './icons.js';
 import { api, onEvent, store, applyAccent, setSheen, formatMb, stageText } from './core.js';
-import { button, iconButton, toast, closeMenu, modal } from './ui.js';
+import { button, iconButton, toast, closeMenu, modal, confirmDialog } from './ui.js';
 import { skinFace, STEVE } from './skin3d.js';
 import { currentAppearance, appearanceKey } from './appearance.js';
 import * as Home from './pages/home.js';
@@ -432,6 +432,24 @@ async function boot() {
     setTimeout(() => openPartyDialog({ code }), 350);
   };
   onEvent('party:invite', invite);
+  // a .mrpack opened from Explorer: ask first, then install and show the Mods page
+  const offerPack = async () => {
+    const file = await api('mods:offeredPack');
+    if (!file) return;
+    const ru = (store.get('config') || {}).language !== 'en';
+    const yes = await confirmDialog(ru ? 'Установить сборку?' : 'Install modpack?', file, { ok: ru ? 'Установить' : 'Install', danger: false });
+    if (!yes) return api('mods:installOffered', false);
+    const installing = api('mods:installOffered', true);
+    go('mods');
+    try {
+      const entry = await installing;
+      if (entry) await confirmDialog(ru ? 'Сборка установлена' : 'Modpack installed', entry.name, { ok: 'OK', danger: false });
+    } catch (e) {
+      await confirmDialog(ru ? 'Сборка не установилась' : 'Could not install the modpack', e.message, { ok: 'OK', danger: false });
+    }
+  };
+  onEvent('mods:openFile', () => offerPack().catch(() => {}));
+  offerPack().catch(() => {});
   // a new week's quests: their drop, once (quests-ui.js)
   watchDrop();
   api('party:takeInvite').then(invite).catch(() => {});

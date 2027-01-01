@@ -125,6 +125,18 @@ function capFps(v, fps) {
   };
 }
 
+// A figure's canvas stays see-through until a finished frame is in it: an
+// untextured model (white) or an empty buffer is never on screen.
+function hideCanvas(canvas) {
+  canvas.style.opacity = '0';
+  canvas.style.transition = 'opacity 0.18s ease';
+}
+function showCanvas(viewer) {
+  if (viewer.disposed) return;
+  viewer.render();
+  requestAnimationFrame(() => { viewer.canvas.style.opacity = '1'; });
+}
+
 export class SkinStage {
   // hit: the element the mouse turns and zooms it from (else the canvas) —
   // the canvas then draws a larger picture round it, nothing cut at its
@@ -141,6 +153,8 @@ export class SkinStage {
       enableControls: interactive,
     });
     const v = this.viewer;
+    hideCanvas(canvas);
+    this.hold = false; // true: the page calls reveal() itself once everything is on
     v.globalLight.intensity = 2.7;
     v.cameraLight.intensity = 0.95;
     v.controls.enableZoom = interactive;
@@ -181,6 +195,11 @@ export class SkinStage {
     await this.viewer.loadSkin(this.skinUrl, { model: model === 'slim' ? 'slim' : 'default' });
     preserveSkinAlpha(this.viewer);
     this.viewer.playerObject.visible = true;
+    if (!this.hold) this.reveal();
+  }
+
+  reveal() {
+    showCanvas(this.viewer);
   }
 
   async setCape(url) {
@@ -268,9 +287,11 @@ export class SkinStage {
 
   resize(w, h) {
     this.viewer.setSize(w, h);
+    this.viewer.render(); // setSize empties the canvas: drawn again before it's shown
   }
 
   dispose() {
+    this.viewer.canvas.style.visibility = 'hidden'; // a lost context can flash white
     this.viewer.dispose();
     // the context itself now, not when the page is collected (the browser keeps only so many)
     try { this.viewer.renderer.forceContextLoss(); } catch { /* gone already */ }
@@ -437,6 +458,7 @@ export class LobbyStage {
     // drawn at twice the screen's resolution already: FXAA on top was a
     // second full-size pass every frame for no visible gain
     v.fxaaPass.enabled = false;
+    hideCanvas(canvas);
     // …and the picture went straight to the screen in linear colour, as
     // through the old pass (an sRGB conversion here washed the skins out)
     v.renderer.outputColorSpace = 'srgb-linear';
@@ -535,6 +557,7 @@ export class LobbyStage {
     this.anim.rig=new BendRig(this.viewer.playerObject.skin);
     this.viewer.playerObject.visible = true;
     this.dirty = true;
+    showCanvas(this.viewer);
   }
 
   async setCape(url) {
@@ -591,6 +614,7 @@ export class LobbyStage {
     const ratio = Math.max(1, Math.min(lobbyPixelRatio(), Math.sqrt(LOBBY_MAX_PIXELS / Math.max(1, w * h))));
     if (Math.abs(ratio - this.viewer.pixelRatio) > 0.01) this.viewer.pixelRatio = ratio;
     this.viewer.setSize(w, h);
+    this.viewer.render();
     this.dirty = true;
   }
 
@@ -601,6 +625,7 @@ export class LobbyStage {
     window.removeEventListener('pointermove', this.onMove);
     window.removeEventListener('pointerup', this.onUp);
     document.removeEventListener('mouseleave', this.onLeave);
+    this.viewer.canvas.style.visibility = 'hidden';
     this.viewer.dispose();
     try { this.viewer.renderer.forceContextLoss(); } catch { /* gone already */ }
   }

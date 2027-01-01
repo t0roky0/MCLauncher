@@ -142,6 +142,7 @@ export function mount(root, params) {
     const stageBox = h('div.shop-stage', h('div.shop-stage-wait', spinner('lg')));
     // (the monitor's every frame, as the lobby: 60 looked like 60 on a fast monitor)
     const stage = new SkinStage(canvas, { width: 260, height: 340, hit: stageBox, fps: 0 });
+    stage.hold = true; // shown once dressed: a pet's player never flashes up first
     stage.setAutoRotate(!pet);
     stage.viewer.autoRotateSpeed = 0.6;
     // Held by the mouse: it stands still (turning it by itself while the
@@ -185,8 +186,12 @@ export function mount(root, params) {
     look
       .then((l) => (shown === me ? stage.setSkin(l.url, l.model) : null))
       .then(() => (shown === me ? (pet ? stage.showcase(ids) : stage.setCosmetics(ids)) : null))
-      .then(() => stageBox.classList.add('ready'))
-      .catch(() => {});
+      .catch((e) => console.warn('Showcase could not be loaded:', e.message))
+      .finally(() => {
+        if (shown !== me) return;
+        stage.reveal();
+        stageBox.classList.add('ready');
+      });
   }
   function dropFigure() {
     if (!shown) return;

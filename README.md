@@ -2,7 +2,7 @@
 
 A Windows launcher for Minecraft Java Edition and Bedrock Edition, with shared lobbies, voice chat and an in-game overlay.
 
-[Download the latest release](https://github.com/t0roky0/MCLauncher/releases/latest) · [Website](https://t0roky0.github.io/MCLauncher/) · [Release notes](docs/releases/2.1.35.md)
+[Download the latest release](https://github.com/t0roky0/MCLauncher/releases/latest) · [Website](https://t0roky0.github.io/MCLauncher/) · [Release notes](docs/releases/2.1.36.md)
 
 ## Features
 
@@ -57,7 +57,7 @@ This is a source-only publication. Cosmetic assets, skin fixtures, fonts, game a
 The release script builds an installer, verifies its checksum, signs it with the local release key and uploads a draft to GitHub. It publishes only after all update files are uploaded. GitHub credentials come from `GH_TOKEN`, `GITHUB_TOKEN` or Git Credential Manager; the signing key is never uploaded.
 
 ```sh
-npm run release -- --notes docs/releases/2.1.35.md
+npm run release -- --notes docs/releases/2.1.36.md
 ```
 
 Use `--no-build` for a previously verified build and `--draft` to leave the uploaded release unpublished. Published versions are immutable: increment the version for another release.

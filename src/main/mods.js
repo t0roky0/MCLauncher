@@ -151,6 +151,15 @@ function cancel() {
   return true;
 }
 
+function importLocal(installId, files) {
+  return exclusive(async () => {
+    entryOf(installId);
+    const result = await require('./local-mods').importFiles(modsDir(installId), files);
+    if (result.added.length) emit('changed', { installId });
+    return { ...result, list: await installed(installId) };
+  });
+}
+
 // A version's primary file onto disk at `dest`, checked; any of its mirrors
 async function fetchFile(file, dest, onBytes) {
   const urls = [file.url, ...(file.urls || [])].filter(Boolean).filter(url => m.allowedDownload(url) || file.source === 'curseforge' && cf.allowedDownload(url));
@@ -581,6 +590,7 @@ module.exports = {
   project,
   versions,
   installed,
+  importLocal,
   install,
   update,
   remove,
